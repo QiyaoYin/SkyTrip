@@ -3,3 +3,13 @@
 `weather-places.json` 只存放天气查询点。国内点位来自行政区划及边界数据，海外来自 [Natural Earth populated places](https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-populated-places/)（公共领域）。详见 [国内点位说明](CHINA-WEATHER.md)。
 
 仅更新国内点位时，运行 `python3 scripts/build-weather-places.py --domestic-only`。需要同时更新海外点位时，传入 Natural Earth GeoJSON 文件路径。
+
+生成目录时使用 OpenCC 将国内和海外天气标记的中文名称及地区路径统一转换为简体。
+
+## 景区天气点位
+
+`china-weather-scenic.json` 取自 [Atlas of China 开放数据](https://www.atlasofchina.com/data/)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）。当前快照收录 6,309 个点位，其中 368 条标为 5A、4,808 条标为 4A，其余为部分精选景点及港澳台景点。这些是景区代表点，覆盖以来源可下载的名录为限。
+
+景区从原生地图 9 级开始参与天气卡片选点，沿用区县级的视野和标注避让。点卡片可看 WGS-84 经纬度。原生标记所需的 GCJ-02 坐标单独保存。
+
+更新时下载 Atlas of China 的 `sites.csv` 和 `places.csv`，再运行 `python3 scripts/import-china-weather-scenic.py sites.csv places.csv`。

@@ -14,7 +14,7 @@ try {
   const response = await fetch(url, { dispatcher: agent, signal: AbortSignal.timeout(25000) })
   assert.equal(response.status, 200)
   const rows = parseCurrentWeather(await response.json(), cities.length)
-  console.log(JSON.stringify({ status: response.status, labels: cities.map((city,index) => ({city:city.name,latitude:city.latitude,longitude:city.longitude,icon:weatherIconPath(rows[index].weather_code),description:weatherCodeText(rows[index].weather_code)})), data: rows }, null, 2))
+  console.log(JSON.stringify({ status: response.status, labels: cities.map((city,index) => ({city:city.name,latitude:city.latitude,longitude:city.longitude,icon:weatherIconPath(rows[index].weather_code, false, rows[index].isNight),description:weatherCodeText(rows[index].weather_code)})), data: rows }, null, 2))
 } catch (error) {
   console.error('Map weather direct check failed:', error.message, error.cause?.code || '', error.cause?.message || '')
   process.exitCode = 1

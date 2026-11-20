@@ -5,9 +5,10 @@ export function currentWeatherQuery(cities) {
   return {
     latitude: cities.map(city => city.latitude).join(','),
     longitude: cities.map(city => city.longitude).join(','),
-    current: 'weather_code',
+    current: 'weather_code,is_day',
+    daily: 'temperature_2m_min,temperature_2m_max,sunrise,sunset',
     forecast_days: 1,
-    timezone: 'GMT',
+    timezone: 'auto',
   }
 }
 
@@ -18,6 +19,21 @@ export function parseCurrentWeather(data, length) {
     (location.current.weather_code !== null && !Number.isInteger(location.current.weather_code)))) {
     throw new Error('天气服务返回的数据不完整')
   }
-  return locations.map(location => ({ weather_code: location.current.weather_code, time: location.current.time }))
+  return locations.map(({ current, daily }) => {
+    const sunrise = daily?.sunrise?.[0] ?? null
+    const sunset = daily?.sunset?.[0] ?? null
+    const date = current.time.slice(0, 10)
+    // All three ISO timestamps use the location's local time.
+    const hasSolarTimes = typeof sunrise === 'string' && typeof sunset === 'string' &&
+      sunrise.startsWith(date + 'T') && sunset.startsWith(date + 'T') && sunrise < sunset
+    return {
+      weather_code: current.weather_code,
+      time: current.time,
+      temperature_2m_min: Number.isFinite(daily?.temperature_2m_min?.[0]) ? daily.temperature_2m_min[0] : null,
+      temperature_2m_max: Number.isFinite(daily?.temperature_2m_max?.[0]) ? daily.temperature_2m_max[0] : null,
+      sunrise,
+      sunset,
+      isNight: hasSolarTimes ? current.time < sunrise || current.time >= sunset : current.is_day === 0,
+    }
+  })
 }
-

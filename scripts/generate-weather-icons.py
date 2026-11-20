@@ -17,12 +17,14 @@ class Canvas:
         self.pixels = bytearray(self.size * self.size * 4)
 
     def shape(self, bounds, inside, color):
+        shade = color if callable(color) else lambda y: color
         x0, y0, x1, y1 = bounds
         for y in range(max(0, int(y0*SCALE)), min(self.size, math.ceil(y1*SCALE))):
+            pixel = bytes((*shade((y+.5)/SCALE), 255))
             for x in range(max(0, int(x0*SCALE)), min(self.size, math.ceil(x1*SCALE))):
                 if inside((x+.5)/SCALE, (y+.5)/SCALE):
                     pos = (y*self.size+x)*4
-                    self.pixels[pos:pos+4] = bytes((*color, 255))
+                    self.pixels[pos:pos+4] = pixel
 
     def circle(self, x, y, radius, color):
         self.shape((x-radius, y-radius, x+radius, y+radius), lambda px, py: (px-x)**2+(py-y)**2 <= radius**2, color)
@@ -63,7 +65,16 @@ class Canvas:
         path.write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',SIZE,SIZE,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b''))
 
 
-GOLD, BLUE, GRAY = (237, 164, 34), (78, 151, 211), (129, 145, 160)
+def gradient(top, bottom, y0, y1):
+    def shade(y):
+        weight = max(0, min(1, (y-y0)/(y1-y0)))
+        return tuple(round(a + (b-a)*weight) for a, b in zip(top, bottom))
+    return shade
+
+
+GOLD = gradient((255, 229, 113), (245, 163, 23), 10, 58)
+BLUE = gradient((150, 224, 255), (34, 139, 247), 44, 59)
+GRAY = (167, 187, 204)
 
 
 def sun(c, x=32, y=29, radius=11):
@@ -72,12 +83,45 @@ def sun(c, x=32, y=29, radius=11):
         c.line((x+math.cos(a)*(radius+5), y+math.sin(a)*(radius+5)),
                (x+math.cos(a)*(radius+10), y+math.sin(a)*(radius+10)), GOLD, 2.5)
     c.circle(x, y, radius+1, GOLD)
-    c.circle(x, y, radius-1, (255, 209, 93))
+    c.circle(x, y, radius-1, gradient((255, 249, 168), (255, 188, 38), y-radius, y+radius))
+
+
+def moon(c, x, y, radius):
+    start = (.30, -.94)
+    curves = [
+        ((-.24, -1.09), (-.88, -.72), (-1.00, -.18)),
+        ((-1.15, .45), (-.71, .99), (-.12, 1.00)),
+        ((.24, 1.02), (.55, .85), (.72, .57)),
+        ((.81, .43), (.75, .38), (.61, .43)),
+        ((.23, .60), (-.14, .37), (-.24, .04)),
+        ((-.34, -.30), (-.16, -.64), (.22, -.80)),
+        ((.36, -.85), (.42, -.91), start),
+    ]
+    outline = [start]
+    for control1, control2, end in curves:
+        for step in range(1, 17):
+            t = step / 16
+            u = 1 - t
+            outline.append(tuple(
+                u**3*a + 3*u*u*t*b + 3*u*t*t*d + t**3*e
+                for a, b, d, e in zip(start, control1, control2, end)
+            ))
+        start = end
+    shade = gradient((239, 243, 250), (150, 162, 182), y-radius, y+radius)
+    c.polygon([(x+px*radius, y+py*radius) for px, py in outline], shade)
+
+
+def star(c, x, y, radius):
+    arm = radius * .29
+    points = [(0,-radius),(arm,-arm),(radius,0),(arm,arm),
+              (0,radius),(-arm,arm),(-radius,0),(-arm,-arm)]
+    c.polygon([(x+px, y+py) for px, py in points],
+              gradient((255, 254, 236), (207, 221, 245), y-radius, y+radius))
 
 
 def cloud(c, dark=False):
-    edge = (116, 136, 154) if dark else (149, 167, 183)
-    fill = (180, 195, 208) if dark else (220, 230, 239)
+    edge = (158, 177, 200) if dark else (195, 211, 229)
+    fill = gradient((255, 255, 255), (210, 226, 245) if dark else (231, 242, 255), 12, 43)
     for x,y,r in [(18,32,10),(29,24,13),(43,29,11),(48,35,8)]:
         c.circle(x,y,r+1,edge)
     c.polygon([(18,31),(49,31),(49,43),(18,43)],edge)
@@ -96,6 +140,13 @@ def make(name):
     c=Canvas()
     if name=='sunny': sun(c)
     elif name=='partly-cloudy': sun(c,22,21,8); cloud(c)
+    elif name=='clear-night':
+        moon(c, 26, 32, 20)
+        star(c, 47, 15, 6)
+        star(c, 52, 32, 4)
+    elif name=='partly-cloudy-night':
+        moon(c, 20, 18, 14)
+        cloud(c)
     elif name=='cloudy': cloud(c,True)
     elif name=='fog':
         cloud(c)
@@ -129,6 +180,7 @@ def make(name):
 
 target=pathlib.Path(__file__).resolve().parents[1]/'src/static/weather'
 target.mkdir(parents=True,exist_ok=True)
-for name in ['sunny','partly-cloudy','cloudy','fog','drizzle','rain','sleet','snow','thunderstorm','hail','loading','unknown']:
+for name in ['sunny','partly-cloudy','clear-night','partly-cloudy-night','cloudy','fog','drizzle','rain','sleet','snow','thunderstorm','hail','loading','unknown']:
     make(name).save(target/f'{name}.png')
-print(f'Generated 12 transparent weather icons in {target}')
+Canvas().save(target/'anchor.png')
+print(f'Generated weather icons and transparent map anchor in {target}')

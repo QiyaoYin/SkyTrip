@@ -1,5 +1,6 @@
 import json
 import pathlib
+import subprocess
 import sys
 
 root = pathlib.Path(__file__).resolve().parents[1]
@@ -23,4 +24,6 @@ for feature in features:
     context = ' · '.join(dict.fromkeys(part for part in [p.get('ADM0NAME'), p.get('ADM1NAME'), p['NAME']] if part))
     cities.append([f'n{p["NE_ID"]}',name,round(lat,5),round(lon,5),max(1.5,min(7,p['MIN_ZOOM']-2)),p['POP_MAX'],context])
 cities.sort(key=lambda row:(row[4],-row[5],row[0]))
-output.write_text(json.dumps(cities,ensure_ascii=False,separators=(',',':'))+'\n')
+converted = subprocess.check_output(['node', root / 'scripts/simplify-weather-names.mjs'],
+                                    input=json.dumps(cities, ensure_ascii=False).encode())
+output.write_bytes(converted)

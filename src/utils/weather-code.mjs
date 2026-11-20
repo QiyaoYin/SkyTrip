@@ -16,12 +16,12 @@ export function weatherCodeText(code) {
   return descriptions[code] || '未知天气'
 }
 
-export function weatherIconPath(code, pending = false) {
+export function weatherIconPath(code, pending = false, isNight = false) {
   let icon = 'unknown'
   if (pending) icon = 'loading'
   else if (Number.isInteger(code)) {
-    if (code === 0) icon = 'sunny'
-    else if ([1, 2].includes(code)) icon = 'partly-cloudy'
+    if (code === 0) icon = isNight ? 'clear-night' : 'sunny'
+    else if ([1, 2].includes(code)) icon = isNight ? 'partly-cloudy-night' : 'partly-cloudy'
     else if (code === 3) icon = 'cloudy'
     else if ([45, 48].includes(code)) icon = 'fog'
     else if ([51, 53, 55].includes(code)) icon = 'drizzle'

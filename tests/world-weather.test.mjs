@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import places from '../src/data/weather-places.json' with { type: 'json' }
 import { weatherCodeText, weatherIconPath } from '../src/utils/weather-code.mjs'
 import { createWeatherLayer as createChinaWeatherLayer } from '../src/utils/weather-layer.mjs'
 import { selectNativeWeatherCities, selectWorldWeatherCities } from '../src/utils/weather-places.mjs'
@@ -39,26 +40,101 @@ test('native viewport shows Chinese district weather in place of its selected pa
   }
 
   const detailed = selectNativeWeatherCities(beijing, 9, 800, 800)
-  const haidian = detailed.find(city => city.id === 'cn110108')
-  assert.equal(haidian?.name, '海淀区')
-  assert.ok(haidian.latitude > 39.9 && haidian.latitude < 40)
-  assert.notEqual(haidian.longitude, haidian.mapLongitude)
+  const dongcheng = detailed.find(city => city.id === 'cn110101')
+  assert.equal(dongcheng?.name, '东城区')
+  assert.ok(dongcheng.latitude > 39.9 && dongcheng.latitude < 40)
+  assert.notEqual(dongcheng.longitude, dongcheng.mapLongitude)
   assert.ok(detailed.every(city => city.id !== 'cn11'))
   assert.ok(detailed.some(city => city.name === '大厂回族自治县'))
 })
 
-test('the direct batch request sends WGS-84 coordinates and only current weather code', () => {
+test('native city view includes distant districts and county-level cities', () => {
+  const beijing = selectNativeWeatherCities(region(116, 39.6, 117.3, 40.65), 8, 800, 1000)
+  assert.ok(beijing.some(city => city.name === '北京市'))
+  assert.ok(beijing.some(city => city.name === '密云区'))
+  assert.ok(!beijing.some(city => city.name === '海淀区'))
+
+  const suzhou = selectNativeWeatherCities(region(120.57, 31.29, 121, 31.4), 8, 800, 800)
+  assert.ok(suzhou.some(city => city.name === '苏州市'))
+  assert.ok(suzhou.some(city => city.name === '昆山市'))
+})
+
+test('Taiwan weather names are simplified and Taipei and New Taipei use different city seats', () => {
+  const byId = new Map(places.map(row => [row[0], row]))
+  const taipei = byId.get('tw-tpe')
+  const newTaipei = byId.get('tw-nwt')
+  const banqiao = byId.get('tw65000010')
+  assert.equal(taipei[1], '台北市')
+  assert.equal(newTaipei[1], '新北市')
+  assert.equal(banqiao[1], '板桥区')
+  assert.equal(banqiao[7], newTaipei[0])
+  assert.notDeepEqual(taipei.slice(2, 4), newTaipei.slice(2, 4))
+  assert.ok(Math.abs(newTaipei[3] - 121.47) < 0.02)
+})
+
+test('Taiwan native weather draws major cities before counties and townships', () => {
+  const island = region(119.9, 21.8, 122.1, 25.4)
+  const taiwanAt = scale => selectNativeWeatherCities(island, scale, 390, 750)
+    .filter(city => city.id.startsWith('tw'))
+  assert.deepEqual(taiwanAt(5).map(city => city.id), ['tw-tpe'])
+  assert.ok(taiwanAt(7).some(city => city.id === 'tw-khh'))
+  assert.ok(taiwanAt(8).some(city => city.id === 'tw-khh'))
+  assert.ok(taiwanAt(8).some(city => city.id === 'tw-hua'))
+  assert.ok(taiwanAt(8.9).every(city => city.id.startsWith('tw-')))
+  assert.ok(taiwanAt(9).some(city => city.id.startsWith('tw100')))
+})
+
+test('native overview below scale 5 only selects major cities, including where distant districts qualify later', () => {
+  const viewport = region(116, 39.6, 117.3, 40.65)
+  const overview = selectNativeWeatherCities(viewport, 4.9, 800, 1000)
+  assert.deepEqual(overview.map(city => city.name), ['北京市'])
+  const cityView = selectNativeWeatherCities(viewport, 5, 800, 1000)
+  assert.ok(cityView.some(city => city.name === '密云区'))
+})
+
+test('scenic weather appears at the native county scale and queries WGS-84', () => {
+  const mountain = region(118.13, 30.08, 118.23, 30.18)
+  assert.ok(!selectNativeWeatherCities(mountain, 8.9, 390, 750)
+    .some(city => city.id.startsWith('scenic-')))
+  const huangshan = selectNativeWeatherCities(mountain, 9, 390, 750)
+    .find(city => city.id === 'scenic-huangshan')
+  assert.equal(huangshan?.name, '黄山')
+  assert.equal(huangshan.longitude, 118.1667)
+  assert.notEqual(huangshan.mapLongitude, huangshan.longitude)
+})
+
+test('the direct batch request returns current weather code and today’s temperature range', () => {
   const query = currentWeatherQuery([point(1), point(2)])
   assert.equal(query.latitude, '31,31')
   assert.equal(query.longitude, '121,121')
-  assert.equal(query.current, 'weather_code')
-  assert.equal(query.timezone, 'GMT')
+  assert.equal(query.current, 'weather_code,is_day')
+  assert.equal(query.timezone, 'auto')
+  assert.equal(query.daily, 'temperature_2m_min,temperature_2m_max,sunrise,sunset')
   assert.equal(query.hourly, undefined)
   assert.throws(() => currentWeatherQuery([]))
   assert.throws(() => currentWeatherQuery(Array(21).fill(point(1))))
-  assert.deepEqual(parseCurrentWeather({ current: { time: '2026-11-16T00:00', weather_code: 0 } }, 1), [{ time: '2026-11-16T00:00', weather_code: 0 }])
+  assert.deepEqual(parseCurrentWeather({
+    current: { time: '2026-11-16T00:00', weather_code: 0 },
+    daily: { temperature_2m_min: [0], temperature_2m_max: [12.5] },
+  }, 1), [{ time: '2026-11-16T00:00', weather_code: 0, temperature_2m_min: 0, temperature_2m_max: 12.5, sunrise: null, sunset: null, isNight: false }])
+  assert.equal(parseCurrentWeather({ current: { time: '2026-11-16T00:00', weather_code: 3 } }, 1)[0].temperature_2m_min, null)
   assert.throws(() => parseCurrentWeather({ error: true }, 1))
   assert.throws(() => parseCurrentWeather([], 1))
+})
+
+test('sunrise and sunset switch weather icons using local time and fall back to is_day', () => {
+  const daily = { sunrise: ['2026-11-16T06:30'], sunset: ['2026-11-16T17:15'] }
+  const read = (time, is_day, solarTimes) => parseCurrentWeather({
+    current: { time: '2026-11-16T' + time, weather_code: 0, is_day },
+    daily: solarTimes,
+  }, 1)[0]
+  assert.equal(read('06:29', 1, daily).isNight, true)
+  assert.equal(read('06:30', 0, daily).isNight, false)
+  assert.equal(read('17:15', 1, daily).isNight, true)
+  assert.equal(read('12:00', 0, { sunrise: [null], sunset: [null] }).isNight, true)
+  assert.equal(weatherIconPath(0, false, true), '/static/weather/clear-night.png')
+  assert.equal(weatherIconPath(2, false, true), '/static/weather/partly-cloudy-night.png')
+  assert.equal(weatherIconPath(3, false, true), '/static/weather/cloudy.png')
 })
 
 test('weather code classes map to distinct icons and missing data never uses sunny', () => {

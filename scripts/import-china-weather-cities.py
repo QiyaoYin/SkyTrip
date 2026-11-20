@@ -4,10 +4,14 @@ import json
 import math
 from collections import Counter
 from pathlib import Path
+import subprocess
 import sys
+import zipfile
+
+from map_coordinates import gcj_to_wgs
 
 root = Path(__file__).resolve().parents[1]
-admin_csv, geo_csv, datav_json, counties_json, townships_json = map(Path, sys.argv[1:])
+admin_csv, geo_csv, datav_json, counties_json, townships_json, taiwan_geonames = map(Path, sys.argv[1:])
 csv.field_size_limit(200_000_000)
 
 
@@ -47,29 +51,6 @@ def interior_point(polygons):
     if best is None:
         raise ValueError('No interior point found')
     return best[1]
-
-
-def gcj_to_wgs(lon, lat):
-    def shift(lng, phi):
-        x, y = lng - 105, phi - 35
-        def sin(n):
-            return math.sin(n * math.pi)
-        wave = (20 * sin(6*x) + 20 * sin(2*x)) * 2/3
-        dy = -100 + 2*x + 3*y + .2*y*y + .1*x*y + .2*math.sqrt(abs(x)) + wave
-        dy += (20*sin(y) + 40*sin(y/3) + 160*sin(y/12) + 320*sin(y/30))*2/3
-        dx = 300 + x + 2*y + .1*x*x + .1*x*y + .1*math.sqrt(abs(x)) + wave
-        dx += (20*sin(x) + 40*sin(x/3) + 150*sin(x/12) + 300*sin(x/30))*2/3
-        rad = math.radians(phi)
-        e = .006693421622965943
-        m = 1 - e * math.sin(rad)**2
-        return (dx * 180 / (6378245 / math.sqrt(m) * math.cos(rad) * math.pi),
-                dy * 180 / (6378245 * (1-e) / m**1.5 * math.pi))
-
-    lng, phi = lon, lat
-    for _ in range(4):
-        dx, dy = shift(lng, phi)
-        lng, phi = lon - dx, lat - dy
-    return lng, phi
 
 
 admin, geo, datav = read_csv(admin_csv), read_csv(geo_csv), read_json(datav_json)
@@ -147,24 +128,70 @@ def feature_polygons(feature):
     return [geometry['coordinates']] if geometry['type'] == 'Polygon' else geometry['coordinates']
 
 
+def place_aliases(name):
+    normalized = name.replace('臺', '台')
+    if not normalized:
+        return set()
+    if len(normalized) > 1 and normalized[-1] in '鄉鎮市區縣':
+        return {normalized, normalized[:-1]}
+    return {normalized}
+
+
+town_places, county_seats = {}, {}
+with zipfile.ZipFile(taiwan_geonames) as archive:
+    for line in archive.open('TW.txt'):
+        row = line.decode('utf-8').split('\t')
+        kind = row[7]
+        if kind not in {'PPLC', 'PPLA', 'PPLA2', 'PPLA3', 'PPL', 'PPLX', 'ADM3'}:
+            continue
+        point = float(row[5]), float(row[4])
+        aliases = set().union(*(place_aliases(name) for name in [row[1], *row[3].split(',')]))
+        priority = {'PPLC': 0, 'PPLA2': 1, 'PPLA': 2, 'PPLA3': 3, 'PPL': 4, 'PPLX': 5, 'ADM3': 6}[kind]
+        candidate = priority, -int(row[14]), point
+        for alias in aliases:
+            town_places.setdefault((row[11], alias), []).append(candidate)
+        if priority <= 2:
+            county_seats.setdefault(row[11], []).append((candidate, aliases))
+
+
+def within(point, polygons):
+    return any(inside(point, polygon) for polygon in polygons)
+
+
 county_ids = {}
 county_polygons = {}
+county_geonames_codes = {}
 for feature in read_json(counties_json)['features']:
     p = feature['properties']
     name = p['COUNTYNAME']
     id = p['COUNTYCODE'].lower()
     county_ids[name] = id
+    # The two catalogues use different codes for New Taipei and swap the Hsinchu codes.
+    code = {'NWT': 'TPQ', 'HSQ': 'HSZ', 'HSZ': 'HSQ'}.get(id[3:].upper(), id[3:].upper())
+    county_geonames_codes[name] = code
     polygons = feature_polygons(feature)
     county_polygons[name] = polygons
-    add(id, name, interior_point(polygons), 0 if name == '臺北市' else 2, None, '台湾')
+    aliases = place_aliases(name)
+    seats = sorted((not bool(aliases & names), *candidate)
+                   for candidate, names in county_seats.get(code, []) if within(candidate[-1], polygons))
+    point = seats[0][-1] if seats else interior_point(polygons)
+    audit['TW county GeoNames seats' if seats else 'TW county boundary fallback'] += 1
+    add(id, name, point, 0 if name == '臺北市' else 2, None, '台湾')
 
 
 for feature in read_json(townships_json)['features']:
     p = feature['properties']
     county, name = p['COUNTYNAME'], p['TOWNNAME']
-    point = interior_point(feature_polygons(feature))
-    if not any(inside(point, polygon) for polygon in county_polygons[county]):
+    polygons = feature_polygons(feature)
+    aliases = place_aliases(name)
+    candidates = sorted({candidate for alias in aliases for candidate in town_places.get((county_geonames_codes[county], alias), [])})
+    match = next((candidate for candidate in candidates
+                  if within(candidate[-1], polygons) and within(candidate[-1], county_polygons[county])), None)
+    point = match[-1] if match else interior_point(polygons)
+    if not within(point, county_polygons[county]):
         audit['TW township point outside separate county boundary'] += 1
+    source = 'boundary fallback' if match is None else 'GeoNames administrative point' if match[0] == 6 else 'GeoNames settlement'
+    audit['TW township ' + source] += 1
     add('tw' + p['TOWNCODE'], name, point, 3, county_ids[county], county)
 
 ids = {row[0] for row in rows}
@@ -172,7 +199,8 @@ assert len(ids) == len(rows), 'Duplicate administrative identifier'
 missing = {row[7] for row in rows if row[7] and row[7] not in ids}
 assert not missing, f'Missing parents: {missing}'
 rows.sort(key=lambda row: (row[4], row[0]))
-(root / 'src/data/china-weather-cities.json').write_text(
-    json.dumps(rows, ensure_ascii=False, separators=(',', ':')) + '\n')
+converted = subprocess.check_output(['node', root / 'scripts/simplify-weather-names.mjs'],
+                                    input=json.dumps(rows, ensure_ascii=False).encode())
+(root / 'src/data/china-weather-cities.json').write_bytes(converted)
 print(f'{len(rows)} administrative weather points; {sum(row[4] == 3 for row in rows)} district points')
 print(dict(audit))

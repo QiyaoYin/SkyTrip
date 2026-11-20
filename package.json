@@ -20,6 +20,7 @@
   },
   "devDependencies": {
     "@dcloudio/vite-plugin-uni": "3.0.0-alpha-5030620261112001",
+    "opencc-js": "^1.4.2",
     "vite": "5.2.8"
   }
 }
