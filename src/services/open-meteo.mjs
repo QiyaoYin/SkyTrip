@@ -1,3 +1,4 @@
+export const MAP_FORECAST_DAYS = 16
 export const CURRENT_WEATHER_URL = 'https://api.open-meteo.com/v1/forecast'
 
 export function currentWeatherQuery(cities) {
@@ -5,9 +6,9 @@ export function currentWeatherQuery(cities) {
   return {
     latitude: cities.map(city => city.latitude).join(','),
     longitude: cities.map(city => city.longitude).join(','),
-    current: 'weather_code,is_day',
-    daily: 'temperature_2m_min,temperature_2m_max,sunrise,sunset',
-    forecast_days: 1,
+    current: 'weather_code,is_day,temperature_2m,precipitation_probability',
+    daily: 'sunrise,sunset,weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max',
+    forecast_days: MAP_FORECAST_DAYS,
     timezone: 'auto',
   }
 }
@@ -20,20 +21,39 @@ export function parseCurrentWeather(data, length) {
     throw new Error('天气服务返回的数据不完整')
   }
   return locations.map(({ current, daily }) => {
-    const sunrise = daily?.sunrise?.[0] ?? null
-    const sunset = daily?.sunset?.[0] ?? null
     const date = current.time.slice(0, 10)
+    const days = Array.isArray(daily?.time) ? daily.time.slice(0, MAP_FORECAST_DAYS) : []
+    const todayIndex = days.indexOf(date)
+    const sunrise = daily?.sunrise?.[todayIndex < 0 ? 0 : todayIndex] ?? null
+    const sunset = daily?.sunset?.[todayIndex < 0 ? 0 : todayIndex] ?? null
     // All three ISO timestamps use the location's local time.
     const hasSolarTimes = typeof sunrise === 'string' && typeof sunset === 'string' &&
       sunrise.startsWith(date + 'T') && sunset.startsWith(date + 'T') && sunrise < sunset
     return {
       weather_code: current.weather_code,
+      precipitation_probability: current.precipitation_probability ?? null,
       time: current.time,
-      temperature_2m_min: Number.isFinite(daily?.temperature_2m_min?.[0]) ? daily.temperature_2m_min[0] : null,
-      temperature_2m_max: Number.isFinite(daily?.temperature_2m_max?.[0]) ? daily.temperature_2m_max[0] : null,
+      temperature_2m: Number.isFinite(current.temperature_2m) ? current.temperature_2m : null,
       sunrise,
       sunset,
+      forecast: days.map((day, index) => ({
+        date: day,
+        weather_code: daily.weather_code?.[index] ?? null,
+        temperature_2m_max: daily.temperature_2m_max?.[index] ?? null,
+        temperature_2m_min: daily.temperature_2m_min?.[index] ?? null,
+        precipitation_probability: daily.precipitation_probability_max?.[index] ?? null,
+      })),
       isNight: hasSolarTimes ? current.time < sunrise || current.time >= sunset : current.is_day === 0,
     }
   })
+}
+
+const weekdays = ['日', '一', '二', '三', '四', '五', '六']
+
+export function forecastTimeline(startDate) {
+  const firstDay = Date.parse(startDate + 'T00:00:00Z')
+  return [{ label: '当前', date: '' }, ...Array.from({ length: MAP_FORECAST_DAYS - 1 }, (_, index) => {
+    const day = new Date(firstDay + index * 86400000)
+    return { label: index === 0 ? '今天' : weekdays[day.getUTCDay()], date: day.toISOString().slice(0, 10) }
+  })]
 }

@@ -8,7 +8,7 @@ try {
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const response = await fetch(`http://127.0.0.1:${server.address().port}/api/weather/forecast?latitude=31.2304&longitude=121.4737`, {
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(50000),
   })
   const data = await response.json()
   assert.equal(response.status, 200, JSON.stringify(data))

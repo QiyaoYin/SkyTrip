@@ -38,16 +38,24 @@ test('requests exactly the specified fields, sixteen days, GMT and explicit unit
   assert.equal(url.origin + url.pathname, 'https://api.open-meteo.com/v1/forecast')
   assert.equal(url.searchParams.get('forecast_days'), '16')
   assert.equal(url.searchParams.get('timezone'), 'GMT')
-  assert.equal(url.searchParams.get('hourly'), 'temperature_2m,precipitation_probability,wind_speed_10m,rain,snowfall,weather_code')
-  assert.equal(url.searchParams.get('daily'), 'weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max,sunrise,sunset')
-  assert.equal(url.searchParams.get('current'), 'is_day,temperature_2m,wind_speed_10m,precipitation,rain,snowfall,weather_code')
+  assert.deepEqual(url.searchParams.get('hourly').split(','), HOURLY_FIELDS)
+  assert.deepEqual(url.searchParams.get('daily').split(','), DAILY_FIELDS)
+  assert.deepEqual(url.searchParams.get('current').split(','), CURRENT_FIELDS)
+  assert.ok(HOURLY_FIELDS.includes('temperature_500hPa'))
+  assert.ok(DAILY_FIELDS.includes('temperature_2m_mean'))
+  assert.ok(CURRENT_FIELDS.includes('precipitation_probability'))
   assert.equal(url.searchParams.get('wind_speed_unit'), 'kmh')
 })
 
 test('preserves upstream units, null forecast values, and nighttime zero values', async () => {
   const data = fixture()
   const result = await fetchForecast({ latitude: 0, longitude: 0 }, {
-    fetchImpl: async () => ({ ok: true, json: async () => data }),
+    fetchImpl: async (url, options) => {
+      assert.equal(url.search, '')
+      assert.equal(options.method, 'POST')
+      assert.deepEqual(options.body.get('current').split(','), CURRENT_FIELDS)
+      return { ok: true, json: async () => data }
+    },
   })
   assert.equal(result.forecast_days, 16)
   assert.equal(result.utc_offset_seconds, 0)

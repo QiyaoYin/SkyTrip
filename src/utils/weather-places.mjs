@@ -1,11 +1,25 @@
-import places from '../data/weather-places.json' with { type: 'json' }
+import { strFromU8, unzlibSync } from 'fflate'
+import basePlaces from '../data/weather-places.json' with { type: 'json' }
 import scenicPlaces from '../data/china-weather-scenic.json' with { type: 'json' }
+import scenicAreas from '../data/china-weather-scenic-areas.json' with { type: 'json' }
+import packedOverseas from '../data/overseas-weather-places.json' with { type: 'json' }
 import { project, screenPoint } from './world-projection.mjs'
 
 const NATIVE_DISTRICT_MIN_SCALE = 9
 const TAIWAN_DISTRICT_MIN_SCALE = 9
 export const NATIVE_WEATHER_CARD_WIDTH = 122
+const NATIVE_WEATHER_CARD_SPACING = 58
 const taiwanMajorCities = new Set(['tw-tpe', 'tw-nwt', 'tw-tao', 'tw-txg', 'tw-tnn', 'tw-khh'])
+
+const overseasBytes = typeof wx !== 'undefined'
+  ? new Uint8Array(wx.base64ToArrayBuffer(packedOverseas))
+  : Uint8Array.from(atob(packedOverseas), char => char.charCodeAt(0))
+const overseasPlaces = JSON.parse(strFromU8(unzlibSync(overseasBytes)))
+const overseas = Object.entries(overseasPlaces).flatMap(([country, rows]) =>
+  rows.map(([id, name, latitude, longitude, zoom]) =>
+    [`g${id}`, name, latitude, longitude, zoom, 0, country]))
+overseas.sort((a, b) => a[4] - b[4])
+const places = [...basePlaces, ...overseas]
 
 const parents = new Map(places.filter(row => row[7]).map(row => [row[0], row[7]]))
 const districts = places.filter(row => parents.has(row[0]))
@@ -14,7 +28,22 @@ const nativeCityFirst = [
   ...places.filter(row => taiwanMajorCities.has(row[0])),
   ...places.filter(row => !taiwanMajorCities.has(row[0])),
 ]
-const nativeDistrictFirst = [...districts, ...scenicPlaces, ...nativeCityFirst.filter(row => !parents.has(row[0]))]
+const scenicAreaIds = new Set(scenicAreas.map(row => row[0]))
+const scenicParents = new Map([
+  ['scenic-zhangjiajie', 'scenic-wulingyuan'],
+  ['scenic-wulingyuan-baofeng-lake', 'scenic-wulingyuan'],
+  ['scenic-wulingyuan-huanglong-cave', 'scenic-wulingyuan'],
+  ['scenic-wulingyuan-xibu-street', 'scenic-wulingyuan'],
+  ['scenic-yushan-sanqingshan-fairy-valley', 'scenic-yushan-mount-sanqing'],
+  ['scenic-yushan-sanqingshan-pastoral-idyll', 'scenic-yushan-mount-sanqing'],
+  ['scenic-yushan-sanqingshan-yulian-waterfalls', 'scenic-yushan-mount-sanqing'],
+])
+const nativeDistrictFirst = [
+  ...scenicAreas,
+  ...districts,
+  ...scenicPlaces.filter(row => !scenicAreaIds.has(row[0])),
+  ...nativeCityFirst.filter(row => !parents.has(row[0])),
+]
 
 const DISTANT_DISTRICT_KM = 30
 const placesById = new Map(places.map(row => [row[0], row]))
@@ -73,12 +102,19 @@ function nativeViewportProjection(region, width, height) {
   }
 }
 
-export function selectNativeWeatherCities(region, scale, width, height) {
+export function selectNativeWeatherCities(region, scale, width, height, destination) {
   const screenPosition = nativeViewportProjection(region, width, height)
   if (!screenPosition) return []
-  const cities = [], positions = [], hidden = new Set()
+  const cities = [], positions = [], hidden = new Set(), selectedAreas = new Set()
+  if (destination) {
+    const position = screenPosition({ latitude: destination.mapLatitude, longitude: destination.mapLongitude })
+    if (position) {
+      positions.push({ ...position, width: NATIVE_WEATHER_CARD_WIDTH + 4 })
+      cities.push(destination)
+    }
+  }
   const showDistricts = scale >= NATIVE_DISTRICT_MIN_SCALE
-  for (const [id, name, latitude, longitude, minZoom, , , , nativeCoordinates] of (showDistricts ? nativeDistrictFirst : nativeCityFirst)) {
+  for (const [id, name, latitude, longitude, minZoom, , , , nativeCoordinates, heritageId] of (showDistricts ? nativeDistrictFirst : nativeCityFirst)) {
     if (scale < 5 && parents.has(id)) continue
     const distantZoom = distantDistrictZooms.get(id)
     const localDistrict = parents.has(id) && distantZoom === undefined
@@ -95,13 +131,35 @@ export function selectNativeWeatherCities(region, scale, width, height) {
       : { latitude, longitude }
     const position = screenPosition(point)
     if (!position) continue
+    if (scale < 12 && selectedAreas.has(scenicParents.get(id))) continue
     const { x, y } = position
     const width = NATIVE_WEATHER_CARD_WIDTH + 4
-    if (positions.some(p => Math.abs(p.x - x) < (p.width + width) / 2 && Math.abs(p.y - y) < 58)) continue
+    if (positions.some(p => Math.abs(p.x - x) < (p.width + width) / 2 && Math.abs(p.y - y) < NATIVE_WEATHER_CARD_SPACING)) continue
     positions.push({ x, y, width })
+    if (scenicAreaIds.has(id)) selectedAreas.add(id)
     if (localDistrict) hideAncestors(id, hidden)
-    cities.push({ id, name, latitude, longitude, mapLatitude: point.latitude, mapLongitude: point.longitude })
+    cities.push({ id, name, latitude, longitude, mapLatitude: point.latitude, mapLongitude: point.longitude, ...(heritageId && { heritageId }) })
     if (cities.length === 20) break
   }
   return cities
+}
+
+export function weatherCoordinates(mapLatitude, mapLongitude) {
+  let latitude = mapLatitude, longitude = mapLongitude
+  const sin = n => Math.sin(n * Math.PI)
+  // Invert the same GCJ-02 offset used by scripts/map_coordinates.py.
+  for (let i = 0; i < 4; i++) {
+    const x = longitude - 105, y = latitude - 35
+    const wave = (20 * sin(6 * x) + 20 * sin(2 * x)) * 2 / 3
+    const dy = -100 + 2 * x + 3 * y + .2 * y ** 2 + .1 * x * y + .2 * Math.sqrt(Math.abs(x)) + wave
+      + (20 * sin(y) + 40 * sin(y / 3) + 160 * sin(y / 12) + 320 * sin(y / 30)) * 2 / 3
+    const dx = 300 + x + 2 * y + .1 * x ** 2 + .1 * x * y + .1 * Math.sqrt(Math.abs(x)) + wave
+      + (20 * sin(x) + 40 * sin(x / 3) + 150 * sin(x / 12) + 300 * sin(x / 30)) * 2 / 3
+    const rad = latitude * Math.PI / 180
+    const e = .006693421622965943
+    const m = 1 - e * Math.sin(rad) ** 2
+    latitude = mapLatitude - dy * 180 / (6378245 * (1 - e) / m ** 1.5 * Math.PI)
+    longitude = mapLongitude - dx * 180 / (6378245 / Math.sqrt(m) * Math.cos(rad) * Math.PI)
+  }
+  return { latitude, longitude }
 }

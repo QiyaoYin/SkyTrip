@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import places from '../src/data/weather-places.json' with { type: 'json' }
-import { weatherCodeText, weatherIconPath } from '../src/utils/weather-code.mjs'
+import { formatPrecipitationProbability, weatherCodeText, weatherIconPath } from '../src/utils/weather-code.mjs'
 import { createWeatherLayer as createChinaWeatherLayer } from '../src/utils/weather-layer.mjs'
 import { selectNativeWeatherCities, selectWorldWeatherCities } from '../src/utils/weather-places.mjs'
+import { forecastTimeline } from '../src/services/open-meteo.mjs'
 import { currentWeatherQuery, parseCurrentWeather } from '../src/services/current-weather.mjs'
 
 const region = (west, south, east, north) => ({
@@ -103,21 +104,21 @@ test('scenic weather appears at the native county scale and queries WGS-84', () 
   assert.notEqual(huangshan.mapLongitude, huangshan.longitude)
 })
 
-test('the direct batch request returns current weather code and today’s temperature range', () => {
+test('the direct batch request returns current weather code and 2 m temperature', () => {
   const query = currentWeatherQuery([point(1), point(2)])
   assert.equal(query.latitude, '31,31')
   assert.equal(query.longitude, '121,121')
-  assert.equal(query.current, 'weather_code,is_day')
+  assert.equal(query.current, 'weather_code,is_day,temperature_2m,precipitation_probability')
   assert.equal(query.timezone, 'auto')
-  assert.equal(query.daily, 'temperature_2m_min,temperature_2m_max,sunrise,sunset')
+  assert.equal(query.daily, 'sunrise,sunset,weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max')
+  assert.equal(query.forecast_days, 16)
   assert.equal(query.hourly, undefined)
   assert.throws(() => currentWeatherQuery([]))
   assert.throws(() => currentWeatherQuery(Array(21).fill(point(1))))
   assert.deepEqual(parseCurrentWeather({
-    current: { time: '2026-11-16T00:00', weather_code: 0 },
-    daily: { temperature_2m_min: [0], temperature_2m_max: [12.5] },
-  }, 1), [{ time: '2026-11-16T00:00', weather_code: 0, temperature_2m_min: 0, temperature_2m_max: 12.5, sunrise: null, sunset: null, isNight: false }])
-  assert.equal(parseCurrentWeather({ current: { time: '2026-11-16T00:00', weather_code: 3 } }, 1)[0].temperature_2m_min, null)
+    current: { time: '2026-11-16T00:00', weather_code: 0, temperature_2m: 0 },
+  }, 1), [{ time: '2026-11-16T00:00', weather_code: 0, temperature_2m: 0, precipitation_probability: null, sunrise: null, sunset: null, forecast: [], isNight: false }])
+  assert.equal(parseCurrentWeather({ current: { time: '2026-11-16T00:00', weather_code: 3 } }, 1)[0].temperature_2m, null)
   assert.throws(() => parseCurrentWeather({ error: true }, 1))
   assert.throws(() => parseCurrentWeather([], 1))
 })
@@ -138,7 +139,7 @@ test('sunrise and sunset switch weather icons using local time and fall back to 
 })
 
 test('weather code classes map to distinct icons and missing data never uses sunny', () => {
-  for (const [code, icon] of [[0,'sunny'],[3,'cloudy'],[48,'fog'],[53,'drizzle'],[63,'rain'],[67,'sleet'],[73,'snow'],[95,'thunderstorm'],[99,'hail'],[null,'unknown'],[999,'unknown']]) {
+  for (const [code, icon] of [[0,'sunny'],[3,'cloudy'],[48,'fog'],[53,'drizzle'],[61,'light-rain'],[80,'light-rain'],[63,'rain'],[67,'sleet'],[73,'snow'],[95,'thunderstorm'],[99,'hail'],[null,'unknown'],[999,'unknown']]) {
     assert.equal(weatherIconPath(code), `/static/weather/${icon}.png`)
   }
   assert.equal(weatherIconPath(0, true), '/static/weather/loading.png')
@@ -218,4 +219,90 @@ test('network errors can be retried and are not converted into fake weather', as
   await layer.update([point(1)], { force: true })
   assert.equal(last.error, undefined)
   assert.equal(last.rows[0].weather_code, 3)
+})
+
+test('Wulingyuan appears before its sub-sites at overview scale', () => {
+  const viewport = region(110.4, 29.28, 110.65, 29.4)
+  const overview = selectNativeWeatherCities(viewport, 9, 1000, 750)
+  assert.equal(overview[0]?.id, 'scenic-wulingyuan')
+  assert.ok(!overview.some(city => city.id === 'scenic-wulingyuan-baofeng-lake'))
+  assert.ok(selectNativeWeatherCities(viewport, 12, 1000, 750)
+    .some(city => city.id === 'scenic-wulingyuan-baofeng-lake'))
+})
+
+test('a search destination has first priority and keeps non-overlapping nearby weather', () => {
+  const viewport = region(110.4, 29.28, 110.65, 29.4)
+  const destination = {
+    id: 'destination-test', name: 'Search result', latitude: 29.33, longitude: 110.49,
+    mapLatitude: 29.333, mapLongitude: 110.505,
+  }
+  const selected = selectNativeWeatherCities(viewport, 11, 1000, 750, destination)
+  assert.equal(selected[0], destination)
+  assert.ok(selected.length > 1 && selected.length <= 20)
+  assert.ok(!selected.some(city => city.id === 'scenic-wulingyuan'))
+  assert.ok(!selectNativeWeatherCities(region(111, 29, 112, 30), 11, 1000, 750, destination)
+    .includes(destination))
+})
+
+test('precipitation cards format upstream probability and preserve zero percent', () => {
+  const [rain, snow] = parseCurrentWeather([
+    { current: { time: '2026-11-16T00:00', weather_code: 61, precipitation_probability: 0 } },
+    { current: { time: '2026-11-16T00:00', weather_code: 73, precipitation_probability: 87 } },
+  ], 2)
+  assert.equal(formatPrecipitationProbability(rain.weather_code, rain.precipitation_probability), '0%')
+  assert.equal(formatPrecipitationProbability(snow.weather_code, snow.precipitation_probability), '87%')
+  assert.equal(formatPrecipitationProbability(0, 87), '')
+  assert.equal(formatPrecipitationProbability(73, null), '')
+})
+
+test('local weather cache survives reopening and removes expired cities independently', async () => {
+  let time = 0
+  let stored = []
+  const batches = []
+  const storage = {
+    read: () => structuredClone(stored),
+    write: entries => { stored = structuredClone(entries) },
+  }
+  const open = () => createChinaWeatherLayer({
+    now: () => time, storage,
+    request: async cities => {
+      batches.push(cities.map(city => city.id))
+      return cities.map(() => ({ weather_code: 0, temperature_2m: 17 }))
+    },
+    onChange: () => {},
+  })
+  const first = open()
+  await first.update([point(1)])
+  time += 1000
+  await first.update([point(2)])
+  first.destroy()
+  const reopened = open()
+  await reopened.update([point(1), point(2)], { force: true })
+  assert.deepEqual(batches, [[1], [2]])
+  time = 300000
+  await reopened.update([])
+  assert.deepEqual(stored.map(([id]) => id), [2])
+  await reopened.update([point(1), point(2)])
+  assert.deepEqual(batches, [[1], [2], [1]])
+  reopened.destroy()
+})
+
+test('daily forecast values and weekday timeline stay aligned across month boundaries', () => {
+  const [weather] = parseCurrentWeather({
+    current: { time: '2026-11-30T07:00', weather_code: 0, temperature_2m: 0 },
+    daily: {
+      time: ['2026-11-30', '2026-12-01'], weather_code: [0, 71],
+      temperature_2m_max: [10, 2], temperature_2m_min: [0, -3],
+      precipitation_probability_max: [0, 87],
+    },
+  }, 1)
+  assert.equal(weather.temperature_2m, 0)
+  const timeline = forecastTimeline(weather.forecast[0].date)
+  assert.equal(timeline.length, 16)
+  assert.deepEqual(timeline[2], { label: '二', date: '2026-12-01' })
+  assert.equal(timeline.at(-1).date, '2026-12-14')
+  assert.deepEqual(weather.forecast[1], {
+    date: timeline[2].date, weather_code: 71, temperature_2m_max: 2,
+    temperature_2m_min: -3, precipitation_probability: 87,
+  })
 })

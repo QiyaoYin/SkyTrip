@@ -4,18 +4,57 @@ import { fetch as httpFetch, EnvHttpProxyAgent } from 'undici'
 const transport = new EnvHttpProxyAgent()
 export const upstreamFetch = (url, options) => httpFetch(url, { ...options, dispatcher: transport })
 
+const windHeights = [10, 80, 120, 180]
+const soilDepths = [0, 6, 18, 54]
+const soilLayers = ['0_to_1', '1_to_3', '3_to_9', '9_to_27', '27_to_81']
+const radiationFields = [
+  'shortwave_radiation', 'direct_radiation', 'diffuse_radiation',
+  'direct_normal_irradiance', 'global_tilted_irradiance', 'terrestrial_radiation',
+]
+const pressureLevels = [1000, 975, 950, 925, 900, 850, 800, 700, 600, 500, 400, 300, 250, 200, 150, 100, 70, 50, 30]
+const pressureFields = [
+  'temperature', 'relative_humidity', 'dew_point', 'cloud_cover',
+  'wind_speed', 'wind_direction', 'geopotential_height',
+]
+
 export const HOURLY_FIELDS = Object.freeze([
-  'temperature_2m', 'precipitation_probability', 'wind_speed_10m',
-  'rain', 'snowfall', 'weather_code',
+  'weather_code', 'is_day', 'temperature_2m', 'relative_humidity_2m', 'dew_point_2m',
+  'apparent_temperature', 'wet_bulb_temperature_2m', 'pressure_msl', 'surface_pressure',
+  'cloud_cover', 'cloud_cover_low', 'cloud_cover_mid', 'cloud_cover_high',
+  'precipitation_probability', 'precipitation', 'rain', 'showers', 'snowfall', 'snow_depth',
+  'snowfall_height', 'freezing_level_height', 'visibility', 'boundary_layer_height',
+  ...windHeights.flatMap(height => [`wind_speed_${height}m`, `wind_direction_${height}m`]),
+  'wind_gusts_10m', 'cape', 'lifted_index', 'convective_inhibition', 'vapour_pressure_deficit',
+  'evapotranspiration', 'et0_fao_evapotranspiration', 'sunshine_duration', 'uv_index', 'uv_index_clear_sky',
+  ...radiationFields.flatMap(field => [field, field + '_instant']),
+  ...soilDepths.map(depth => `soil_temperature_${depth}cm`),
+  ...soilLayers.map(layer => `soil_moisture_${layer}cm`),
+  ...pressureLevels.flatMap(level => pressureFields.map(field => `${field}_${level}hPa`)),
 ])
+
+const dailyStats = [
+  'temperature_2m', 'apparent_temperature', 'wet_bulb_temperature_2m',
+  'dew_point_2m', 'relative_humidity_2m', 'precipitation_probability',
+  'cloud_cover', 'cape', 'pressure_msl', 'surface_pressure', 'visibility',
+  'snow_depth', 'wind_speed_10m', 'wind_gusts_10m',
+]
+
 export const DAILY_FIELDS = Object.freeze([
-  'weather_code', 'temperature_2m_max', 'temperature_2m_min',
-  'wind_speed_10m_max', 'sunrise', 'sunset',
+  'weather_code',
+  ...dailyStats.flatMap(field => ['min', 'mean', 'max'].map(stat => `${field}_${stat}`)),
+  'sunrise', 'sunset', 'moonrise', 'moonset', 'moon_phase',
+  'daylight_duration', 'sunshine_duration', 'precipitation_sum', 'rain_sum', 'showers_sum',
+  'snowfall_sum', 'snowfall_water_equivalent_sum', 'precipitation_hours', 'wind_direction_10m_dominant',
+  'shortwave_radiation_sum', 'et0_fao_evapotranspiration', 'growing_degree_days_base_0_limit_50',
+  'leaf_wetness_probability_mean', 'updraft_max', 'vapour_pressure_deficit_max',
+  'uv_index_max', 'uv_index_clear_sky_max',
+  ...['0_to_100', '0_to_10', '0_to_7', '7_to_28', '28_to_100', '100_to_255']
+    .map(layer => `soil_moisture_${layer}cm_mean`),
+  ...['0_to_100', '0_to_7', '7_to_28', '28_to_100', '100_to_255'].flatMap(layer =>
+    [`soil_moisture_index_${layer}cm_mean`, `soil_temperature_${layer}cm_mean`]),
 ])
-export const CURRENT_FIELDS = Object.freeze([
-  'is_day', 'temperature_2m', 'wind_speed_10m',
-  'precipitation', 'rain', 'snowfall', 'weather_code',
-])
+
+export const CURRENT_FIELDS = HOURLY_FIELDS
 
 export class WeatherError extends Error {
   constructor(status, code, message) {
@@ -83,12 +122,16 @@ function validateForecast(data) {
   }
 }
 
-export async function fetchForecast(coordinates, { fetchImpl = upstreamFetch, timeoutMs = 15000 } = {}) {
+export async function fetchForecast(coordinates, { fetchImpl = upstreamFetch, timeoutMs = 45000 } = {}) {
   const url = buildForecastUrl(coordinates)
+  const body = new URLSearchParams(url.searchParams)
+  url.search = ''
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     const response = await fetchImpl(url, {
+      method: 'POST',
+      body,
       signal: controller.signal,
       headers: { Accept: 'application/json' },
     })

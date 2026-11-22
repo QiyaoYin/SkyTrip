@@ -1,5 +1,5 @@
 // 一次只执行一个批次；拖动时取消旧视野展示，队列只保留最新视野。
-export function createWeatherLayer({ request, onChange, now = Date.now, ttl = 300000 }) {
+export function createWeatherLayer({ request, onChange, now = Date.now, ttl = 300000, storage }) {
   const cache = new Map()
   let revision = 0
   let lastKey = null
@@ -7,6 +7,46 @@ export function createWeatherLayer({ request, onChange, now = Date.now, ttl = 30
   let queued
   let running
   let disposed = false
+  let expiryTimer
+
+  function syncCache(changed = false) {
+    clearTimeout(expiryTimer)
+    const time = now()
+    let nextExpiry = Infinity
+    for (const [id, entry] of cache) {
+      if (entry.expiresAt <= time) {
+        cache.delete(id)
+        changed = true
+      } else {
+        nextExpiry = Math.min(nextExpiry, entry.expiresAt)
+      }
+    }
+    if (!storage) return
+    if (changed) {
+      try { storage.write([...cache]) } catch { /* Keep the in-memory cache if storage is unavailable. */ }
+    }
+    if (Number.isFinite(nextExpiry)) {
+      expiryTimer = setTimeout(syncCache, Math.max(0, nextExpiry - now()))
+      expiryTimer?.unref?.()
+    }
+  }
+
+  if (storage) {
+    try {
+      const entries = storage.read()
+      if (Array.isArray(entries)) {
+        for (const row of entries) {
+          if (!Array.isArray(row)) continue
+          const [id, entry] = row
+          if ((typeof id === 'string' || typeof id === 'number') &&
+            Number.isFinite(entry?.expiresAt) && Object.prototype.hasOwnProperty.call(entry?.data || {}, 'weather_code')) {
+            cache.set(id, entry)
+          }
+        }
+        syncCache(cache.size !== entries.length)
+      }
+    } catch { /* Storage errors must not prevent weather requests. */ }
+  }
 
   const cached = city => {
     const value = cache.get(city.id)
@@ -36,7 +76,9 @@ export function createWeatherLayer({ request, onChange, now = Date.now, ttl = 30
         if (!Array.isArray(data) || data.length !== missing.length || data.some(row => !row || !Object.prototype.hasOwnProperty.call(row, 'weather_code'))) {
           throw new Error('天气服务返回的数据不完整')
         }
-        missing.forEach((city, index) => cache.set(city.id, { data: data[index], expiresAt: now() + ttl }))
+        const expiresAt = now() + ttl
+        missing.forEach((city, index) => cache.set(city.id, { data: data[index], expiresAt }))
+        syncCache(true)
         if (job.version === revision) refreshAt = Math.min(...job.cities.map(city => cache.get(city.id)?.expiresAt || now()))
         emit(job, false)
       } catch (error) {
@@ -56,6 +98,7 @@ export function createWeatherLayer({ request, onChange, now = Date.now, ttl = 30
 
   function update(cities, { force = false } = {}) {
     if (disposed) return Promise.resolve()
+    syncCache()
     const key = cities.map(city => city.id).join(',')
     if (!force && key === lastKey && now() < refreshAt) return running || Promise.resolve()
     lastKey = key
@@ -67,6 +110,6 @@ export function createWeatherLayer({ request, onChange, now = Date.now, ttl = 30
   return {
     update,
     invalidate() { revision++; queued = undefined; lastKey = null },
-    destroy() { disposed = true; revision++; queued = undefined; cache.clear() },
+    destroy() { disposed = true; revision++; queued = undefined; clearTimeout(expiryTimer); cache.clear() },
   }
 }

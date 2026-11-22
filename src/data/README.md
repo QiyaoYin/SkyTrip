@@ -13,3 +13,7 @@
 景区从原生地图 9 级开始参与天气卡片选点，沿用区县级的视野和标注避让。点卡片可看 WGS-84 经纬度。原生标记所需的 GCJ-02 坐标单独保存。
 
 更新时下载 Atlas of China 的 `sites.csv` 和 `places.csv`，再运行 `python3 scripts/import-china-weather-scenic.py sites.csv places.csv`。
+
+## 海外天气补充点位
+
+`overseas-weather-places.json` 使用 [GeoNames cities500](https://download.geonames.org/export/dump/)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）的 WGS-84 坐标。文件使用 Base64 封装的 zlib 数据，解压后按国家代码分组。为控制小程序包体，按国家和行政区优先取样，并过滤已有城市点附近的重复点。源数据更新后运行 `python scripts/build-overseas-weather-places.py cities500.zip`。

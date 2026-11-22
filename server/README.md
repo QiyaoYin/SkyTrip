@@ -47,39 +47,17 @@ curl 'http://127.0.0.1:3000/api/weather/forecast?latitude=31.2304&longitude=121.
 - `current` / `current_units`：当前天气及其单位，另保留上游 `time` 和 `interval`。
 - `source`：`{"name":"Open-Meteo","url":"https://open-meteo.com/"}`。
 
-### 小时数据
+### 小时与当前数据
 
-| 字段 | 内容 | 单位 |
-| --- | --- | --- |
-| `temperature_2m` | 2 米气温 | °C |
-| `precipitation_probability` | 降水概率 | % |
-| `wind_speed_10m` | 10 米风速 | km/h |
-| `rain` | 雨量 | mm |
-| `snowfall` | 降雪量 | cm |
-| `weather_code` | 天气代码 | WMO code |
+- `hourly` 中每个变量是与 `hourly.time` 对齐的 384 项数组。`current` 中每个变量是对应 `current.time` 的单个值，并附有 `interval`（秒）。
+- 两组涵盖地面天气与昼夜、2 米气温和湿度、露点、体感与湿球气温、气压、云量、降水概率和降水量、雪深、能见度、风速风向和阵风、大气稳定度、蒸散、辐射、土壤温度与湿度。
+- 等压面变量以 `<指标>_<气压>hPa` 命名，例如 `temperature_500hPa`。覆盖温度、相对湿度、露点、云量、风速、风向和位势高度。
 
 ### 每日数据
 
-| 字段 | 内容 | 单位 |
-| --- | --- | --- |
-| `weather_code` | 每日天气代码 | WMO code |
-| `temperature_2m_max` | 2 米最高气温 | °C |
-| `temperature_2m_min` | 2 米最低气温 | °C |
-| `wind_speed_10m_max` | 10 米最大风速 | km/h |
-| `sunrise` | 日出时间 | ISO 8601，GMT+0 |
-| `sunset` | 日落时间 | ISO 8601，GMT+0 |
-
-### 当前天气
-
-| 字段 | 内容 | 单位 |
-| --- | --- | --- |
-| `is_day` | 白天或夜晚 | 1 = 白天，0 = 夜晚 |
-| `temperature_2m` | 2 米气温 | °C |
-| `wind_speed_10m` | 10 米风速 | km/h |
-| `precipitation` | 总降水量 | mm |
-| `rain` | 雨量 | mm |
-| `snowfall` | 降雪量 | cm |
-| `weather_code` | 天气代码 | WMO code |
+- `daily` 中每个变量是与 `daily.time` 对齐的 16 项数组。
+- 包括天气代码，温度、湿度、气压、降水概率、雪深、能见度、风速和阵风等统计，日出日落与月相，降水总量、降水时长、日照、辐射、紫外线和土壤统计。
+- 具体字段由 [服务端字段清单](weather.mjs) 中的 `HOURLY_FIELDS`、`DAILY_FIELDS` 和 `CURRENT_FIELDS` 定义。上游模型和位置决定哪些字段有数据。[Open-Meteo 变量文档](https://open-meteo.com/en/docs)
 
 单位以对应的 `*_units` 为准。上游缺测 `null` 原样保留，不填充为 0；极昼/极夜等情况下日出或日落时间可能为 `null`。天气代码保持数值，含义见 [Open-Meteo WMO code 表](https://open-meteo.com/en/docs#weathervariables)。ISO 字符串可能不带 `Z`，在前端解析时间时应显式按 UTC 解读，避免当作手机本地时间。
 
@@ -101,7 +79,7 @@ curl 'http://127.0.0.1:3000/api/weather/forecast?latitude=31.2304&longitude=121.
 | 405 | 非 GET 方法，响应含 `Allow: GET` |
 | 502 | 上游网络错误、HTTP 错误、格式异常或预报长度不足 |
 | 503 | 上游请求频率受限 |
-| 504 | 上游超过 15 秒未完成响应 |
+| 504 | 上游超过 45 秒未完成响应 |
 
 ## 小程序调用
 
@@ -111,7 +89,7 @@ curl 'http://127.0.0.1:3000/api/weather/forecast?latitude=31.2304&longitude=121.
 uni.request({
   url: 'https://你的接口域名/api/weather/forecast',
   data: { latitude: 31.2304, longitude: 121.4737 },
-  timeout: 20000,
+  timeout: 50000,
   success({ statusCode, data }) {
     if (statusCode === 200) {
       console.log(data.current, data.daily, data.hourly)

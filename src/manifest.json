@@ -22,7 +22,8 @@
       }
     },
     "requiredPrivateInfos": [
-      "getLocation"
+      "getLocation",
+      "chooseLocation"
     ]
   }
 }

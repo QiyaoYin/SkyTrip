@@ -72,9 +72,9 @@ def gradient(top, bottom, y0, y1):
     return shade
 
 
-GOLD = gradient((255, 229, 113), (245, 163, 23), 10, 58)
-BLUE = gradient((150, 224, 255), (34, 139, 247), 44, 59)
-GRAY = (167, 187, 204)
+GOLD, BLUE, GRAY = (237, 164, 34), (78, 151, 211), (129, 145, 160)
+SUN_GOLD = (255, 209, 93)
+CLOUD_WHITE = (220, 230, 239)
 
 
 def sun(c, x=32, y=29, radius=11):
@@ -83,45 +83,39 @@ def sun(c, x=32, y=29, radius=11):
         c.line((x+math.cos(a)*(radius+5), y+math.sin(a)*(radius+5)),
                (x+math.cos(a)*(radius+10), y+math.sin(a)*(radius+10)), GOLD, 2.5)
     c.circle(x, y, radius+1, GOLD)
-    c.circle(x, y, radius-1, gradient((255, 249, 168), (255, 188, 38), y-radius, y+radius))
+    c.circle(x, y, radius-1, SUN_GOLD)
 
 
 def moon(c, x, y, radius):
-    start = (.30, -.94)
-    curves = [
-        ((-.24, -1.09), (-.88, -.72), (-1.00, -.18)),
-        ((-1.15, .45), (-.71, .99), (-.12, 1.00)),
-        ((.24, 1.02), (.55, .85), (.72, .57)),
-        ((.81, .43), (.75, .38), (.61, .43)),
-        ((.23, .60), (-.14, .37), (-.24, .04)),
-        ((-.34, -.30), (-.16, -.64), (.22, -.80)),
-        ((.36, -.85), (.42, -.91), start),
-    ]
-    outline = [start]
-    for control1, control2, end in curves:
-        for step in range(1, 17):
-            t = step / 16
-            u = 1 - t
-            outline.append(tuple(
-                u**3*a + 3*u*u*t*b + 3*u*t*t*d + t**3*e
-                for a, b, d, e in zip(start, control1, control2, end)
-            ))
-        start = end
-    shade = gradient((239, 243, 250), (150, 162, 182), y-radius, y+radius)
-    c.polygon([(x+px*radius, y+py*radius) for px, py in outline], shade)
+    # A slightly narrow outer ellipse with an offset inner ellipse cut out.
+    horizontal = radius * .84
+    cut_x, cut_y = .90, .18
+    # Use screen coordinates so the belly points southwest.
+    rotation = math.radians(45) - math.atan2(cut_y * radius, cut_x * horizontal)
+    cosine, sine = math.cos(rotation), math.sin(rotation)
+
+    def crescent(px, py):
+        dx, dy = px - x, py - y
+        u = (dx * cosine - dy * sine) / horizontal
+        v = (dx * sine + dy * cosine) / radius
+        return u*u + v*v <= 1 and (u - cut_x)**2 + (v + cut_y)**2 > 1
+
+    c.shape((x-radius, y-radius, x+radius, y+radius), crescent, SUN_GOLD)
 
 
 def star(c, x, y, radius):
     arm = radius * .29
     points = [(0,-radius),(arm,-arm),(radius,0),(arm,arm),
               (0,radius),(-arm,arm),(-radius,0),(-arm,-arm)]
-    c.polygon([(x+px, y+py) for px, py in points],
-              gradient((255, 254, 236), (207, 221, 245), y-radius, y+radius))
+    c.polygon([(x+px, y+py) for px, py in points], SUN_GOLD)
 
 
-def cloud(c, dark=False):
-    edge = (158, 177, 200) if dark else (195, 211, 229)
-    fill = gradient((255, 255, 255), (210, 226, 245) if dark else (231, 242, 255), 12, 43)
+def cloud(c, dark=False, night=False):
+    edge = (116, 136, 154) if dark else (149, 167, 183)
+    fill = (180, 195, 208) if dark else CLOUD_WHITE
+    if night:
+        edge = (195, 211, 229)
+        fill = gradient((255, 255, 255), (231, 242, 255), 12, 43)
     for x,y,r in [(18,32,10),(29,24,13),(43,29,11),(48,35,8)]:
         c.circle(x,y,r+1,edge)
     c.polygon([(18,31),(49,31),(49,43),(18,43)],edge)
@@ -130,10 +124,10 @@ def cloud(c, dark=False):
     c.polygon([(18,29),(48,29),(48,41),(18,41)],fill)
 
 
-def snowflake(c, x, y, radius=4):
+def snowflake(c, x, y, radius=6):
     for i in range(3):
         a = i*math.pi/3
-        c.line((x-radius*math.cos(a),y-radius*math.sin(a)), (x+radius*math.cos(a),y+radius*math.sin(a)),BLUE,1.6)
+        c.line((x-radius*math.cos(a),y-radius*math.sin(a)), (x+radius*math.cos(a),y+radius*math.sin(a)),CLOUD_WHITE,2.6)
 
 
 def make(name):
@@ -141,28 +135,32 @@ def make(name):
     if name=='sunny': sun(c)
     elif name=='partly-cloudy': sun(c,22,21,8); cloud(c)
     elif name=='clear-night':
-        moon(c, 26, 32, 20)
-        star(c, 47, 15, 6)
-        star(c, 52, 32, 4)
+        moon(c, 32, 31, 20)
+        star(c, 44, 29, 5)
+        star(c, 39, 20, 3.5)
     elif name=='partly-cloudy-night':
-        moon(c, 20, 18, 14)
-        cloud(c)
+        moon(c, 13, 11, 12)
+        cloud(c, night=True)
     elif name=='cloudy': cloud(c,True)
     elif name=='fog':
         cloud(c)
         for y,x0,x1 in [(47,10,49),(53,16,55),(59,10,43)]: c.line((x0,y),(x1,y),GRAY,2.7)
-    elif name in {'drizzle','rain','sleet','snow','thunderstorm','hail'}:
+    elif name in {'drizzle','light-rain','rain','sleet','snow','thunderstorm','hail'}:
         cloud(c, name in {'thunderstorm','hail','rain'})
         if name=='drizzle':
             for x in [19,32,45]:
-                c.circle(x,49,1.8,BLUE); c.circle(x-2,57,1.8,BLUE)
+                c.circle(x,53,2.5,BLUE)
+        elif name=='light-rain':
+            for x in [25, 43]:
+                c.line((x, 49), (x-3, 57), BLUE, 3.5)
         elif name=='rain':
-            for x in [20,33,46]: c.line((x,47),(x-4,58),BLUE,3)
+            for x in [22, 35, 48]:
+                c.line((x, 46), (x-6, 59), BLUE, 4.5)
         elif name=='snow':
             for x,y in [(18,53),(33,54),(48,53)]: snowflake(c,x,y)
         elif name=='sleet':
             c.line((20,47),(17,58),BLUE,3)
-            snowflake(c,34,53); c.line((48,47),(45,58),BLUE,3)
+            snowflake(c,33,53); c.line((49,47),(45,58),BLUE,3.5)
         else:
             c.polygon([(31,41),(42,41),(33,51),(39,51),(24,63),(28,53),(22,53)],GOLD)
             if name=='hail':
@@ -180,7 +178,7 @@ def make(name):
 
 target=pathlib.Path(__file__).resolve().parents[1]/'src/static/weather'
 target.mkdir(parents=True,exist_ok=True)
-for name in ['sunny','partly-cloudy','clear-night','partly-cloudy-night','cloudy','fog','drizzle','rain','sleet','snow','thunderstorm','hail','loading','unknown']:
+for name in ['sunny','partly-cloudy','clear-night','partly-cloudy-night','cloudy','fog','drizzle','light-rain','rain','sleet','snow','thunderstorm','hail','loading','unknown']:
     make(name).save(target/f'{name}.png')
 Canvas().save(target/'anchor.png')
 print(f'Generated weather icons and transparent map anchor in {target}')

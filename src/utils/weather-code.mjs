@@ -26,10 +26,23 @@ export function weatherIconPath(code, pending = false, isNight = false) {
     else if ([45, 48].includes(code)) icon = 'fog'
     else if ([51, 53, 55].includes(code)) icon = 'drizzle'
     else if ([56, 57, 66, 67].includes(code)) icon = 'sleet'
-    else if ([61, 63, 65, 80, 81, 82].includes(code)) icon = 'rain'
+    else if ([61, 80].includes(code)) icon = 'light-rain'
+    else if ([63, 65, 81, 82].includes(code)) icon = 'rain'
     else if ([71, 73, 75, 77, 85, 86].includes(code)) icon = 'snow'
     else if ([95, 97].includes(code)) icon = 'thunderstorm'
     else if ([96, 99].includes(code)) icon = 'hail'
   }
   return `/static/weather/${icon}.png`
+}
+
+const precipitationCodes = new Set([51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 97, 99])
+
+export function formatPrecipitationProbability(code, probability) {
+  return precipitationCodes.has(code) ? formatProbability(probability) : ''
+}
+
+function formatProbability(probability) {
+  return Number.isFinite(probability) && probability >= 0 && probability <= 100
+    ? Math.round(probability) + '%'
+    : ''
 }

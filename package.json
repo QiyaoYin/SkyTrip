@@ -15,6 +15,7 @@
     "@dcloudio/uni-app": "3.0.0-alpha-5030620261112001",
     "@dcloudio/uni-components": "3.0.0-alpha-5030620261112001",
     "@dcloudio/uni-mp-weixin": "3.0.0-alpha-5030620261112001",
+    "fflate": "0.8.2",
     "undici": "7.30.2",
     "vue": "3.4.21"
   },
