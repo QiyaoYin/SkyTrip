@@ -104,20 +104,29 @@ test('scenic weather appears at the native county scale and queries WGS-84', () 
   assert.notEqual(huangshan.mapLongitude, huangshan.longitude)
 })
 
+test('overseas heritage points appear at district scale with location context', () => {
+  const viewport = region(-110.89, 44.4, -110.77, 44.52)
+  assert.ok(!selectNativeWeatherCities(viewport, 8, 390, 750).some(row => row.heritageId === '28'))
+  const site = selectNativeWeatherCities(viewport, 9, 390, 750).find(row => row.heritageId === '28')
+  assert.equal(site?.name, '黄石国家公园')
+  assert.equal(site.context, 'United States of America')
+  assert.equal(site.longitude, site.mapLongitude)
+})
+
 test('the direct batch request returns current weather code and 2 m temperature', () => {
   const query = currentWeatherQuery([point(1), point(2)])
   assert.equal(query.latitude, '31,31')
   assert.equal(query.longitude, '121,121')
-  assert.equal(query.current, 'weather_code,is_day,temperature_2m,precipitation_probability')
+  assert.equal(query.current, 'weather_code,is_day,temperature_2m,precipitation_probability,relative_humidity_2m,wind_speed_10m,apparent_temperature')
   assert.equal(query.timezone, 'auto')
-  assert.equal(query.daily, 'sunrise,sunset,weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max')
+  assert.equal(query.daily, 'sunrise,sunset,weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,rain_sum,snowfall_sum,wind_speed_10m_max,wind_gusts_10m_max,uv_index_max')
   assert.equal(query.forecast_days, 16)
   assert.equal(query.hourly, undefined)
   assert.throws(() => currentWeatherQuery([]))
   assert.throws(() => currentWeatherQuery(Array(21).fill(point(1))))
   assert.deepEqual(parseCurrentWeather({
     current: { time: '2026-11-16T00:00', weather_code: 0, temperature_2m: 0 },
-  }, 1), [{ time: '2026-11-16T00:00', weather_code: 0, temperature_2m: 0, precipitation_probability: null, sunrise: null, sunset: null, forecast: [], isNight: false }])
+  }, 1), [{ time: '2026-11-16T00:00', weather_code: 0, temperature_2m: 0, precipitation_probability: null, sunrise: null, sunset: null, relative_humidity_2m: null, wind_speed_10m: null, apparent_temperature: null, forecast: [], isNight: false }])
   assert.equal(parseCurrentWeather({ current: { time: '2026-11-16T00:00', weather_code: 3 } }, 1)[0].temperature_2m, null)
   assert.throws(() => parseCurrentWeather({ error: true }, 1))
   assert.throws(() => parseCurrentWeather([], 1))
@@ -304,5 +313,7 @@ test('daily forecast values and weekday timeline stay aligned across month bound
   assert.deepEqual(weather.forecast[1], {
     date: timeline[2].date, weather_code: 71, temperature_2m_max: 2,
     temperature_2m_min: -3, precipitation_probability: 87,
+    sunrise: null, sunset: null, precipitation_sum: null, rain_sum: null, snowfall_sum: null,
+    wind_speed_10m_max: null, wind_gusts_10m_max: null, uv_index_max: null,
   })
 })

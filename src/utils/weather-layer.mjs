@@ -1,5 +1,5 @@
 // 一次只执行一个批次；拖动时取消旧视野展示，队列只保留最新视野。
-export function createWeatherLayer({ request, onChange, now = Date.now, ttl = 300000, storage }) {
+export function createWeatherLayer({ request, onChange, now = Date.now, ttl = 300000, storage, cacheExpiry }) {
   const cache = new Map()
   let revision = 0
   let lastKey = null
@@ -77,7 +77,10 @@ export function createWeatherLayer({ request, onChange, now = Date.now, ttl = 30
           throw new Error('天气服务返回的数据不完整')
         }
         const expiresAt = now() + ttl
-        missing.forEach((city, index) => cache.set(city.id, { data: data[index], expiresAt }))
+        missing.forEach((city, index) => {
+          const row = data[index]
+          cache.set(city.id, { data: row, expiresAt: cacheExpiry?.(row) ?? expiresAt })
+        })
         syncCache(true)
         if (job.version === revision) refreshAt = Math.min(...job.cities.map(city => cache.get(city.id)?.expiresAt || now()))
         emit(job, false)

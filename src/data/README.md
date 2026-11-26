@@ -16,4 +16,10 @@
 
 ## 海外天气补充点位
 
-`overseas-weather-places.json` 使用 [GeoNames cities500](https://download.geonames.org/export/dump/)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）的 WGS-84 坐标。文件使用 Base64 封装的 zlib 数据，解压后按国家代码分组。为控制小程序包体，按国家和行政区优先取样，并过滤已有城市点附近的重复点。源数据更新后运行 `python scripts/build-overseas-weather-places.py cities500.zip`。
+`overseas-weather-places.json` 使用 [GeoNames cities500](https://download.geonames.org/export/dump/)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）的 WGS-84 坐标。文件使用 Base64 封装的 zlib 数据，解压后按国家和行政地区分组。为控制小程序包体，按国家和行政区优先取样，并过滤已有城市点附近的重复点。源数据更新后运行 `python3 scripts/build-overseas-weather-places.py cities500.zip admin1CodesASCII.txt`。
+
+GeoNames 补充点包含城镇及各级行政驻地。生成时可传入 `admin1CodesASCII.txt`，按所属行政区显示地点。新增城市有中文别名时优先使用简体中文，其余保留来源地名。
+
+`overseas-weather-scenic.json` 提取自 [UNESCO DataHub 世界遗产名录](https://data.unesco.org/explore/dataset/whc001/)，使用名称、所属国家及代表坐标，记录在地图 9 级起参与选点。导入使用 `python3 scripts/import-overseas-weather-scenic.py heritage.json`，可在数据导出时选择 `id_no,name_zh,name_en,states_names,iso_codes,geo_point_2d` 字段以减少下载量。
+
+更新 `weather-places.json`、国内景区或海外景区目录后，运行 `python3 scripts/pack-weather-places.py`，同步小程序读取的压缩目录。

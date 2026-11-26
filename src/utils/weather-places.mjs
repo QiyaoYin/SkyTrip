@@ -1,6 +1,5 @@
 import { strFromU8, unzlibSync } from 'fflate'
-import basePlaces from '../data/weather-places.json' with { type: 'json' }
-import scenicPlaces from '../data/china-weather-scenic.json' with { type: 'json' }
+import packedPlaces from '../data/packed-weather-places.json' with { type: 'json' }
 import scenicAreas from '../data/china-weather-scenic-areas.json' with { type: 'json' }
 import packedOverseas from '../data/overseas-weather-places.json' with { type: 'json' }
 import { project, screenPoint } from './world-projection.mjs'
@@ -11,15 +10,38 @@ export const NATIVE_WEATHER_CARD_WIDTH = 122
 const NATIVE_WEATHER_CARD_SPACING = 58
 const taiwanMajorCities = new Set(['tw-tpe', 'tw-nwt', 'tw-tao', 'tw-txg', 'tw-tnn', 'tw-khh'])
 
-const overseasBytes = typeof wx !== 'undefined'
-  ? new Uint8Array(wx.base64ToArrayBuffer(packedOverseas))
-  : Uint8Array.from(atob(packedOverseas), char => char.charCodeAt(0))
-const overseasPlaces = JSON.parse(strFromU8(unzlibSync(overseasBytes)))
-const overseas = Object.entries(overseasPlaces).flatMap(([country, rows]) =>
-  rows.map(([id, name, latitude, longitude, zoom]) =>
-    [`g${id}`, name, latitude, longitude, zoom, 0, country]))
-overseas.sort((a, b) => a[4] - b[4])
-const places = [...basePlaces, ...overseas]
+function unpackPlaces(payload) {
+  const bytes = typeof wx !== 'undefined'
+    ? new Uint8Array(wx.base64ToArrayBuffer(payload))
+    : Uint8Array.from(atob(payload), char => char.charCodeAt(0))
+  return JSON.parse(strFromU8(unzlibSync(bytes)))
+}
+
+const [basePlaces, scenicPlaces, overseasScenic] = unpackPlaces(packedPlaces)
+function readOverseas(payload) {
+  const overseas = Object.entries(unpackPlaces(payload)).flatMap(([context, rows]) =>
+    rows.map(([id, name, latitude, longitude, zoom]) =>
+      [`g${id}`, name, latitude, longitude, zoom, 0, context]))
+  return overseas.sort((a, b) => a[4] - b[4])
+}
+
+const places = packedOverseas ? [...basePlaces, ...readOverseas(packedOverseas)] : [...basePlaces]
+let overseasReady = Boolean(packedOverseas)
+let overseasLoading
+
+export function loadOverseasWeatherPlaces(load) {
+  if (overseasReady) return Promise.resolve()
+  if (!overseasLoading) {
+    overseasLoading = Promise.resolve().then(load).then(payload => {
+      const rows = readOverseas(payload)
+      for (const catalogue of [places, districtFirst, nativeCityFirst, nativeDistrictFirst]) {
+        for (const row of rows) catalogue.push(row)
+      }
+      overseasReady = true
+    }).finally(() => { overseasLoading = undefined })
+  }
+  return overseasLoading
+}
 
 const parents = new Map(places.filter(row => row[7]).map(row => [row[0], row[7]]))
 const districts = places.filter(row => parents.has(row[0]))
@@ -42,6 +64,7 @@ const nativeDistrictFirst = [
   ...scenicAreas,
   ...districts,
   ...scenicPlaces.filter(row => !scenicAreaIds.has(row[0])),
+  ...overseasScenic,
   ...nativeCityFirst.filter(row => !parents.has(row[0])),
 ]
 
@@ -114,7 +137,7 @@ export function selectNativeWeatherCities(region, scale, width, height, destinat
     }
   }
   const showDistricts = scale >= NATIVE_DISTRICT_MIN_SCALE
-  for (const [id, name, latitude, longitude, minZoom, , , , nativeCoordinates, heritageId] of (showDistricts ? nativeDistrictFirst : nativeCityFirst)) {
+  for (const [id, name, latitude, longitude, minZoom, , context, , nativeCoordinates, heritageId] of (showDistricts ? nativeDistrictFirst : nativeCityFirst)) {
     if (scale < 5 && parents.has(id)) continue
     const distantZoom = distantDistrictZooms.get(id)
     const localDistrict = parents.has(id) && distantZoom === undefined
@@ -138,7 +161,7 @@ export function selectNativeWeatherCities(region, scale, width, height, destinat
     positions.push({ x, y, width })
     if (scenicAreaIds.has(id)) selectedAreas.add(id)
     if (localDistrict) hideAncestors(id, hidden)
-    cities.push({ id, name, latitude, longitude, mapLatitude: point.latitude, mapLongitude: point.longitude, ...(heritageId && { heritageId }) })
+    cities.push({ id, name, latitude, longitude, context, mapLatitude: point.latitude, mapLongitude: point.longitude, ...(heritageId && { heritageId }) })
     if (cities.length === 20) break
   }
   return cities

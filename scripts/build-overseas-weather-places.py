@@ -5,7 +5,9 @@ import csv
 import io
 import json
 import math
+import re
 from pathlib import Path
+import subprocess
 import sys
 from zipfile import ZipFile
 import zlib
@@ -14,7 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / 'src/data'
 EXCLUDED = {'CN', 'HK', 'MO', 'TW'}
 # Leave room for the existing map page and its assets in the WeChat main package.
-DATA_BUDGET = 300_000
+DATA_BUDGET = 980_000
+admin_names = {}
+if len(sys.argv) > 2:
+    with open(sys.argv[2], encoding="utf-8") as stream:
+        admin_names = {row[0]: row[1] for row in csv.reader(stream, delimiter="\t") if len(row) >= 2}
 
 
 def encode(value):
@@ -64,12 +70,13 @@ with ZipFile(sys.argv[1]) as archive, archive.open('cities500.txt') as source:
         if near_existing(lat, lon):
             continue
         zoom = minimum_zoom(code, pop)
+        name = next((alias for alias in row[3].split(",") if re.fullmatch("[\u3400-\u9fff·]{2,}", alias)), name)
         regions[country, admin].append((zoom, pop, [int(point_id), name, round(lat, 4), round(lon, 4), zoom]))
 
 candidates = []
-for (country, _), group in regions.items():
+for (country, admin), group in regions.items():
     for region_rank, (zoom, pop, point) in enumerate(sorted(group, key=lambda item: (item[0], -item[1], item[2][0]))):
-        candidates.append((region_rank, zoom, -pop, country, point))
+        candidates.append((region_rank, zoom, -pop, country, point, admin))
 
 # Ensure each country with new points gets a representative before using the
 # remaining space for administrative seats and larger localities.
@@ -83,11 +90,13 @@ ordered = sorted(candidates, key=lambda item: (
 
 def pack(count):
     selected = defaultdict(list)
-    for _, _, _, country, point in ordered[:count]:
-        selected[country].append(point)
+    for _, _, _, country, point, admin in ordered[:count]:
+        region = admin_names.get(country + '.' + admin)
+        context = country + ' · ' + region if region else country
+        selected[context].append(point)
     raw = encode(dict(sorted(selected.items()))).encode('utf-8')
     payload = base64.b64encode(zlib.compress(raw, level=9)).decode('ascii')
-    return payload, len(selected)
+    return payload, len({item[3] for item in ordered[:count]})
 
 
 # Pack the largest prioritized prefix that fits the main package budget.
@@ -99,6 +108,11 @@ while high - low > 1:
         low = count
     else:
         high = count
+normalized = subprocess.check_output(
+    ['node', ROOT / 'scripts/simplify-weather-names.mjs'],
+    input=encode([item[4] for item in ordered[:low]]).encode('utf-8'))
+for item, row in zip(ordered, json.loads(normalized)):
+    item[4][1] = row[1]
 payload, countries = pack(low)
 output = DATA / 'overseas-weather-places.json'
 output.write_bytes((encode(payload) + '\n').encode('ascii'))

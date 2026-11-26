@@ -1,13 +1,18 @@
 export const MAP_FORECAST_DAYS = 16
 export const CURRENT_WEATHER_URL = 'https://api.open-meteo.com/v1/forecast'
 
+const dailyDetailFields = [
+  'precipitation_sum', 'rain_sum', 'snowfall_sum', 'wind_speed_10m_max', 'wind_gusts_10m_max', 'uv_index_max',
+]
+
 export function currentWeatherQuery(cities) {
   if (!cities.length || cities.length > 20) throw new Error('每批天气查询需包含 1–20 个城市')
   return {
     latitude: cities.map(city => city.latitude).join(','),
     longitude: cities.map(city => city.longitude).join(','),
-    current: 'weather_code,is_day,temperature_2m,precipitation_probability',
-    daily: 'sunrise,sunset,weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max',
+    current: 'weather_code,is_day,temperature_2m,precipitation_probability,relative_humidity_2m,wind_speed_10m,apparent_temperature',
+    daily: ['sunrise,sunset,weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max',
+      ...dailyDetailFields].join(','),
     forecast_days: MAP_FORECAST_DAYS,
     timezone: 'auto',
   }
@@ -36,12 +41,18 @@ export function parseCurrentWeather(data, length) {
       temperature_2m: Number.isFinite(current.temperature_2m) ? current.temperature_2m : null,
       sunrise,
       sunset,
+      relative_humidity_2m: current.relative_humidity_2m ?? null,
+      wind_speed_10m: current.wind_speed_10m ?? null,
+      apparent_temperature: current.apparent_temperature ?? null,
       forecast: days.map((day, index) => ({
         date: day,
         weather_code: daily.weather_code?.[index] ?? null,
         temperature_2m_max: daily.temperature_2m_max?.[index] ?? null,
         temperature_2m_min: daily.temperature_2m_min?.[index] ?? null,
         precipitation_probability: daily.precipitation_probability_max?.[index] ?? null,
+        sunrise: daily.sunrise?.[index] ?? null,
+        sunset: daily.sunset?.[index] ?? null,
+        ...Object.fromEntries(dailyDetailFields.map(field => [field, daily[field]?.[index] ?? null])),
       })),
       isNight: hasSolarTimes ? current.time < sunrise || current.time >= sunset : current.is_day === 0,
     }
