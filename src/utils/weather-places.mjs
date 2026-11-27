@@ -167,6 +167,57 @@ export function selectNativeWeatherCities(region, scale, width, height, destinat
   return cities
 }
 
+export function nearbyWeatherCandidates(region, width, height, excluded, limit) {
+  const projectPoint = nativeViewportProjection(region, width, height)
+  if (!projectPoint || !limit) return []
+  const columns = 5, gridRows = 4
+  const cells = Array.from({ length: columns * gridRows }, () => [])
+  const seen = new Set(excluded)
+
+  for (const catalogue of [nativeCityFirst, scenicAreas, scenicPlaces, overseasScenic]) {
+    for (const [id, name, latitude, longitude, minZoom, , context, , nativeCoordinates, heritageId] of catalogue) {
+      if (seen.has(id)) continue
+      const [mapLatitude, mapLongitude] = nativeCoordinates ?? [latitude, longitude]
+      const point = projectPoint({ latitude: mapLatitude, longitude: mapLongitude })
+      if (!point) continue
+      seen.add(id)
+      const column = Math.min(columns - 1, Math.floor(point.x / width * columns))
+      const row = Math.min(gridRows - 1, Math.floor(point.y / height * gridRows))
+      const cell = cells[row * columns + column]
+      cell.push({ id, name, latitude, longitude, context, mapLatitude, mapLongitude, heritageId, minZoom })
+    }
+  }
+
+  for (const cell of cells) cell.sort((a, b) => a.minZoom - b.minZoom)
+  const candidates = []
+  for (let rank = 0; candidates.length < limit; rank++) {
+    const count = candidates.length
+    for (const cell of cells) {
+      if (cell[rank]) candidates.push(cell[rank])
+      if (candidates.length === limit) break
+    }
+    if (candidates.length === count) break
+  }
+  return candidates
+}
+
+export function spaceWeatherMatches(matches, region, width, height, limit = 20) {
+  const projectPoint = nativeViewportProjection(region, width, height)
+  if (!projectPoint) return []
+  const positions = []
+  const visible = []
+  for (const place of matches) {
+    const point = projectPoint({ latitude: place.mapLatitude, longitude: place.mapLongitude })
+    if (!point || positions.some(other =>
+      Math.abs(other.x - point.x) < NATIVE_WEATHER_CARD_WIDTH + 4 &&
+      Math.abs(other.y - point.y) < NATIVE_WEATHER_CARD_SPACING)) continue
+    positions.push(point)
+    visible.push(place)
+    if (visible.length >= limit) break
+  }
+  return visible
+}
+
 export function weatherCoordinates(mapLatitude, mapLongitude) {
   let latitude = mapLatitude, longitude = mapLongitude
   const sin = n => Math.sin(n * Math.PI)

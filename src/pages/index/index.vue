@@ -2,6 +2,7 @@
   <view class="page">
     <map id="weather-map" class="map" :latitude="center.latitude" :longitude="center.longitude"
       :scale="center.scale" :markers="markers" :show-location="located"
+      :enable-scroll="!weatherFilterOpen" :enable-zoom="!weatherFilterOpen"
       @callouttap="openWeatherDetails" @regionchange="onRegionChange" @updated="scheduleWeather">
       <cover-view slot="callout">
         <cover-view v-for="card in cards" :key="card.id" :marker-id="card.id">
@@ -35,27 +36,58 @@
     </map>
     <view class="map-actions">
       <button class="map-action weather-filter-action" :class="{ active: weatherFilter }"
-        :aria-label="weatherFilter ? '按天气找，已筛选' : '按天气找'" @tap="weatherFilterOpen = true">
+        :aria-label="weatherFilter ? '按天气找，已筛选' : '按天气找'" @tap="openWeatherFilter">
         <view class="weather-filter-icon" />
-        <text v-if="weatherFilter" class="weather-filter-count">1</text>
+        <text v-if="weatherFilter" class="weather-filter-count">{{ activeFilterCount }}</text>
       </button>
-      <button class="map-action locate-action" aria-label="定位" :disabled="locating || searching" @tap="locate()">
+      <button class="map-action locate-action" aria-label="定位" :disabled="locating || searching" @tap="locateFromControl">
         <view class="locate-icon" />
       </button>
-      <button class="map-action search-action" aria-label="搜索地点" :disabled="searching || locating" @tap="openSearch">
+      <button class="map-action search-action" aria-label="搜索地点" :disabled="searching || locating" @tap="searchFromControl">
         <view class="search-icon" />
       </button>
       <button v-if="failed || catalogueFailed" class="retry-action" @tap="retryWeather">重试天气</button>
     </view>
-    <view v-if="weatherFilter && !weatherLoading && !failed && cards.length === 0" class="weather-filter-empty">当前视野暂无匹配天气</view>
-    <view v-if="weatherFilterOpen" class="weather-filter-mask" @tap="weatherFilterOpen = false">
-      <view class="weather-filter-panel" @tap.stop>
+    <view v-if="weatherFilter && !weatherLoading && !failed && cards.length === 0" class="weather-filter-empty">{{ filterSearching ? '正在查找匹配地点…' : filterSearchError || '已查询地点暂无匹配天气' }}</view>
+    <view v-if="weatherFilterOpen" class="weather-filter-mask">
+      <view class="weather-filter-backdrop" @tap.stop="closeWeatherFilter" @touchmove.stop.prevent="absorbBackdropDrag" />
+      <view class="weather-filter-panel">
+        <view class="filter-grip" aria-hidden="true" />
         <view class="weather-filter-title">按天气找地点</view>
-        <view class="weather-filter-scope">范围：当前地图视野 · {{ timeline[selectedTime].label }}</view>
-        <view class="weather-filter-options">
-          <button v-for="option in weatherFilterOptions" :key="option.label"
-            class="weather-filter-option" :class="{ active: weatherFilter === option.codes }"
-            @tap="applyWeatherFilter(option.codes)">{{ option.label }}</button>
+        <view class="weather-filter-scope">在当前地图范围内查找符合任一条件的地点</view>
+        <scroll-view :scroll-y="!filterDragging" class="weather-filter-scroll">
+          <view class="filter-section">
+            <view class="filter-heading">日期范围</view>
+            <weather-range v-model="filterDraft.dates" :max="filterDates.length - 1"
+              :labels="filterDateLabels" :ticks="['当前', '第 15 天']" @dragging="setFilterDragging" />
+            <view class="weather-filter-options">
+              <button class="weather-filter-option" :class="{ active: filterDraft.mode === 'every' }"
+                @tap="filterDraft.mode = 'every'">每天都符合</button>
+              <button class="weather-filter-option" :class="{ active: filterDraft.mode === 'any' }"
+                @tap="filterDraft.mode = 'any'">至少一天符合</button>
+            </view>
+          </view>
+          <view class="filter-section">
+            <view class="filter-heading">天气</view>
+            <scroll-view scroll-x class="weather-type-scroll">
+              <view class="weather-type-track">
+                <button v-for="(option, index) in weatherTypes" :key="option.label"
+                  class="weather-filter-option weather-type" :class="{ active: filterDraft.types.includes(index) }" @tap="toggleWeatherType(index)">
+                  <image :src="weatherIconPath(option.icon)" mode="aspectFit" />{{ option.label }}
+                </button>
+              </view>
+            </scroll-view>
+          </view>
+          <view v-for="control in filterRanges" :key="control.key" class="filter-section">
+            <view class="filter-heading">{{ control.key === 'temperature' ? '气温' : control.key === 'wind' ? '风速' : control.title }}</view>
+            <weather-range v-model="filterDraft[control.key]" :max="control.labels.length - 1"
+              :labels="control.labels" :ticks="control.ticks" @dragging="setFilterDragging" />
+          </view>
+          <view class="weather-filter-scope">空气质量按当前 AQI 或每日最高 AQI 筛选，预报最多 7 天。</view>
+        </scroll-view>
+        <view class="weather-filter-options filter-footer">
+          <button class="weather-filter-option" @tap="resetWeatherFilter">重置</button>
+          <button class="weather-filter-option filter-apply" @tap.stop="applyWeatherFilter">应用筛选</button>
         </view>
       </view>
     </view>
@@ -69,7 +101,7 @@
         <button v-for="(item, index) in timeline" :key="index" class="timeline-day"
           :class="{ active: index === selectedTime }" :style="{ width: timelineStep + 'px' }"
           :aria-label="item.date ? item.label + ' ' + item.date : item.label"
-          :aria-pressed="index === selectedTime" @tap="moveTimeline(index)">{{ item.label }}</button>
+          :aria-pressed="index === selectedTime" @tap="selectTimelineFromControl(index)">{{ item.label }}</button>
         <view class="timeline-spacer" :style="{ width: timelineInset + 'px' }" />
       </view>
       </scroll-view>
@@ -80,9 +112,15 @@
 <script setup>
 import { computed, nextTick, ref, shallowRef } from 'vue'
 import { onReady, onShow, onUnload } from '@dcloudio/uni-app'
-import { weatherCoordinates, selectNativeWeatherCities, NATIVE_WEATHER_CARD_WIDTH, loadOverseasWeatherPlaces } from '../../utils/weather-places.mjs'
+import { weatherCoordinates, selectNativeWeatherCities, NATIVE_WEATHER_CARD_WIDTH, loadOverseasWeatherPlaces, nearbyWeatherCandidates, spaceWeatherMatches } from '../../utils/weather-places.mjs'
 import { createWeatherLayer } from '../../utils/weather-layer.mjs'
 import { requestCurrentWeather } from '../../services/current-weather.mjs'
+import WeatherRange from '../../components/weather-range.vue'
+import { dailyAirQuality } from '../../services/daily-air-quality.mjs'
+import {
+  airFilterEnabled, airTicks, defaultWeatherFilters, probabilityTicks, temperatureTicks,
+  weatherFilterCount, weatherMatchesFilter, weatherTypes, windTicks,
+} from '../../utils/weather-filter.mjs'
 import { forecastTimeline } from '../../services/open-meteo.mjs'
 import { formatPrecipitationProbability, weatherIconPath } from '../../utils/weather-code.mjs'
 
@@ -91,14 +129,26 @@ const markers = shallowRef([])
 const cards = shallowRef([])
 const weatherFilter = shallowRef(null)
 const weatherFilterOpen = ref(false)
+const filterDragging = ref(false)
 const weatherLoading = ref(false)
-const weatherFilterOptions = [
-  { label: '全部天气', codes: null },
-  { label: '晴天', codes: [0, 1] },
-  { label: '多云或阴', codes: [2, 3] },
-  { label: '有雨', codes: [51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 97, 99] },
-  { label: '有雪', codes: [71, 73, 75, 77, 85, 86] },
+const filterRanges = [
+  { key: 'temperature', title: '最低温或最高温', labels: temperatureTicks.map(value =>
+    value === -Infinity ? '低于 -30°C' : value === Infinity ? '高于 40°C' : value + '°C'), ticks: ['<-30°', '5°', '>40°'] },
+  { key: 'probability', title: '降水概率', labels: probabilityTicks.map(value => value + '%'),
+    ticks: probabilityTicks.map(value => value + '%') },
+  { key: 'wind', title: '最大风速', labels: windTicks.map(value => Number.isFinite(value) ? value + ' km/h' : '不限'),
+    ticks: ['0', '10', '30', '50', '100', '不限'] },
+  { key: 'air', title: '空气质量', labels: airTicks, ticks: airTicks },
 ]
+const filterSearching = ref(false)
+const filterSearchError = ref('')
+const FILTER_MATCH_TARGET = 4
+const FILTER_BATCH_SIZE = 20
+const FILTER_EXTRA_LIMIT = 40
+let filterAirRows = {}
+let extraRows = []
+let filterRevision = 0
+let viewport
 const cardWidth = NATIVE_WEATHER_CARD_WIDTH
 const located = ref(false)
 const locating = ref(false)
@@ -117,11 +167,16 @@ const timelineHint = ref('')
 const pressedMarker = ref(null)
 let hintTimer, timelineMotionTimer, timelineSnapTimer, detailTimer
 let timelineDragging = false
+let ignoreCalloutUntil = 0
 let timelineTarget = null
 let scrollOffset = 0
 const launchTime = new Date()
 const timelineDate = ref(new Date(launchTime.getTime() - launchTime.getTimezoneOffset() * 60000).toISOString().slice(0, 10))
 const timeline = computed(() => forecastTimeline(timelineDate.value))
+const filterDates = computed(() => timeline.value.map(day => day.date))
+const filterDateLabels = computed(() => filterDates.value.map(date => date ? date.slice(5).replace('-', '月') + '日' : '当前'))
+const filterDraft = ref(defaultWeatherFilters(filterDates.value.length))
+const activeFilterCount = computed(() => weatherFilter.value ? weatherFilterCount(weatherFilter.value, filterDates.value.length) : 0)
 
 const layer = createWeatherLayer({
   cacheExpiry: row => row.expiresAt,
@@ -129,11 +184,13 @@ const layer = createWeatherLayer({
   onChange({ rows: nextRows, error, loading }) {
     weatherLoading.value = loading
     failed.value = Boolean(error)
+    resetFilterSearch()
     rows = nextRows
     const reference = rows.find(row => row.forecast?.length && row.id === destination?.id)
       || rows.find(row => row.forecast?.length)
     if (reference) timelineDate.value = reference.forecast[0].date
     renderMarkers()
+    if (!loading && !error) refreshWeatherMatches()
   },
 })
 
@@ -152,12 +209,14 @@ function showTimelineHint(index) {
 }
 
 function startTimelineDrag() {
+  protectMapControls()
   timelineDragging = true
   clearTimeout(timelineSnapTimer)
   cancelTimelineMotion()
 }
 
 function endTimelineDrag() {
+  protectMapControls()
   timelineDragging = false
   settleTimeline()
 }
@@ -202,17 +261,105 @@ async function moveTimeline(index) {
   showTimelineHint(index)
 }
 
-function applyWeatherFilter(codes) {
-  weatherFilter.value = codes
+function absorbBackdropDrag() {}
+
+function setFilterDragging(dragging) {
+  filterDragging.value = dragging
+}
+
+function resetWeatherFilter() {
+  filterDraft.value = defaultWeatherFilters(filterDates.value.length)
+}
+
+function openWeatherFilter() {
+  protectMapControls()
+  filterDragging.value = false
+  filterDraft.value = weatherFilter.value ? JSON.parse(JSON.stringify(weatherFilter.value)) :
+    defaultWeatherFilters(filterDates.value.length)
+  weatherFilterOpen.value = true
+}
+
+function toggleWeatherType(index) {
+  const types = filterDraft.value.types
+  filterDraft.value.types = types.includes(index) ? types.filter(value => value !== index) : [...types, index]
+}
+
+function closeWeatherFilter() {
+  protectMapControls()
   weatherFilterOpen.value = false
+}
+
+function applyWeatherFilter() {
+  const filter = filterDraft.value
+  weatherFilter.value = weatherFilterCount(filter, filterDates.value.length) ? filter : null
+  closeWeatherFilter()
+  resetFilterSearch()
+  moveTimeline(filter.dates[0])
+  if (!weatherLoading.value) refreshWeatherMatches()
   renderMarkers()
+}
+
+function resetFilterSearch() {
+  filterRevision++
+  filterSearching.value = false
+  filterSearchError.value = ''
+  filterAirRows = {}
+  extraRows = []
+}
+
+function matchingWeatherRows() {
+  const filter = weatherFilter.value
+  if (!filter) return rows
+  const dates = filterDates.value.slice(filter.dates[0], filter.dates[1] + 1)
+  const matches = [...rows, ...extraRows].filter(row => !row.pending &&
+    weatherMatchesFilter(row.forecast, dates, filter, filterAirRows[row.id], row))
+  return viewport ? spaceWeatherMatches(matches, ...viewport) : matches
+}
+
+async function refreshWeatherMatches() {
+  const filter = weatherFilter.value
+  if (!filter || !viewport || moving || searching.value || disposed) return
+  const version = ++filterRevision
+  const isCurrent = () => version === filterRevision && !disposed && !moving && !searching.value
+  const useAir = airFilterEnabled(filter)
+  const addAir = async places => {
+    if (!useAir || !places.length) return
+    try {
+      const result = await dailyAirQuality(places)
+      if (isCurrent()) Object.assign(filterAirRows, result)
+    } catch {
+      if (isCurrent()) filterSearchError.value = '部分空气质量数据暂不可用'
+    }
+  }
+  const bounds = viewport
+  filterSearching.value = true
+  try {
+    await addAir(rows)
+    if (!isCurrent()) return
+    renderMarkers()
+    if (cards.value.length >= FILTER_MATCH_TARGET) return
+    const candidates = nearbyWeatherCandidates(...bounds, rows.map(row => row.id), FILTER_EXTRA_LIMIT)
+    for (let start = 0; start < candidates.length && cards.value.length < FILTER_MATCH_TARGET; start += FILTER_BATCH_SIZE) {
+      const batch = candidates.slice(start, start + FILTER_BATCH_SIZE)
+      const forecast = await requestCurrentWeather(batch)
+      if (!isCurrent()) return
+      const loaded = batch.map((place, index) => ({ ...place, ...forecast[index] }))
+      await addAir(loaded)
+      if (!isCurrent()) return
+      extraRows.push(...loaded)
+      renderMarkers()
+    }
+  } catch {
+    if (isCurrent()) filterSearchError.value = '部分地点天气暂不可用'
+  } finally {
+    if (isCurrent()) filterSearching.value = false
+  }
 }
 
 function renderMarkers() {
   const date = timeline.value[selectedTime.value].date
-  const nextCards = rows.flatMap(row => {
+  const nextCards = matchingWeatherRows().map(row => {
     const weather = date ? row.forecast?.find(day => day.date === date) : row
-    if (weatherFilter.value && row.id !== destination?.id && !weatherFilter.value.includes(weather?.weather_code)) return []
     if (!ids.has(row.id)) ids.set(row.id, ids.size + 1)
     const nameWidth = [...row.name].reduce((total, char) => total + (char.charCodeAt(0) < 128 ? 7 : 12), 0)
     return {
@@ -246,9 +393,38 @@ function renderMarkers() {
     marker.id !== markers.value[index].id)) markers.value = nextMarkers
 }
 
+function protectMapControls() {
+  ignoreCalloutUntil = Date.now() + 300
+  if (detailTimer) {
+    clearTimeout(detailTimer)
+    detailTimer = undefined
+    pressedMarker.value = null
+  }
+}
+
+function locateFromControl() {
+  protectMapControls()
+  locate()
+}
+
+function searchFromControl() {
+  protectMapControls()
+  openSearch()
+}
+
+function selectTimelineFromControl(index) {
+  protectMapControls()
+  moveTimeline(index)
+}
+
+function canOpenWeatherDetails() {
+  return !disposed && !weatherFilterOpen.value && !timelineDragging && Date.now() >= ignoreCalloutUntil
+}
+
 function openWeatherDetails(event) {
+  if (!canOpenWeatherDetails()) return
   const markerId = Number(event.detail?.markerId)
-  const place = rows.find(row => ids.get(row.id) === markerId)
+  const place = [...rows, ...extraRows].find(row => ids.get(row.id) === markerId)
   if (!place || pressedMarker.value !== null) return
   pressedMarker.value = markerId
   const name = encodeURIComponent(place.name)
@@ -258,7 +434,11 @@ function openWeatherDetails(event) {
   const selectedDate = timeline.value[selectedTime.value]?.date
   const date = selectedDate ? '&date=' + encodeURIComponent(selectedDate) : ''
   detailTimer = setTimeout(() => {
-    if (disposed) return
+    detailTimer = undefined
+    if (!canOpenWeatherDetails()) {
+      pressedMarker.value = null
+      return
+    }
     uni.navigateTo({
       url: `/forecast/index?name=${name}&latitude=${place.latitude}&longitude=${place.longitude}${scenic}${heritage}${context}${date}`,
       complete() { pressedMarker.value = null },
@@ -280,6 +460,7 @@ function scheduleWeather(force = false) {
       const [region, { scale }] = await Promise.all([read('getRegion'), read('getScale')])
       if (revision !== version) return
       const { windowWidth, windowHeight } = uni.getWindowInfo()
+      viewport = [region, windowWidth, windowHeight]
       layer.update(selectNativeWeatherCities(region, scale, windowWidth, windowHeight, destination), { force: force === true })
     } catch {
       if (revision === version) failed.value = true
@@ -294,6 +475,7 @@ function onRegionChange(event) {
     revision++
     clearTimeout(timer)
     layer.invalidate()
+    filterRevision++
   } else if (type === 'end') {
     moving = false
     scheduleWeather()
@@ -321,6 +503,7 @@ function openSearch() {
         revision++
         clearTimeout(timer)
         layer.invalidate()
+        filterRevision++
         center.value = { latitude: mapLatitude, longitude: mapLongitude, scale: 11 }
         map?.moveToLocation({ latitude: mapLatitude, longitude: mapLongitude, complete: () => scheduleWeather() })
       },
@@ -372,6 +555,7 @@ function loadOverseasCatalogue() {
     .then(() => {
       if (disposed) return
       catalogueFailed.value = false
+      if (weatherFilter.value) layer.invalidate()
       scheduleWeather()
     })
     .catch(() => { if (!disposed) catalogueFailed.value = true })
@@ -457,18 +641,51 @@ onUnload(() => {
 }
 .map-action { display: flex; align-items: center; justify-content: center; padding: 0; width: 44px; height: 44px; border-radius: 50%; }
 .locate-action { right: 16px; }
-.weather-filter-action { left: 16px; bottom: calc(64px + env(safe-area-inset-bottom)); }
+.weather-filter-action { overflow: visible; left: 16px; bottom: calc(64px + env(safe-area-inset-bottom)); }
 .weather-filter-action.active { color: #164b82; background: #deeeff; }
 .weather-filter-icon { width: 19px; height: 19px; background: currentColor; clip-path: polygon(4% 8%, 96% 8%, 62% 51%, 62% 90%, 38% 76%, 38% 51%); }
-.weather-filter-count { position: absolute; top: -2px; right: -2px; min-width: 15px; line-height: 15px; border-radius: 50%; color: #fff; background: #215f9b; font-size: 10px; }
+.weather-filter-count { position: absolute; top: -5px; right: -5px; width: 15px; height: 15px; line-height: 15px; text-align: center; box-shadow: 0 0 0 2px #fff; border-radius: 50%; color: #fff; background: #215f9b; font-size: 10px; }
 .weather-filter-empty { position: absolute; bottom: calc(112px + env(safe-area-inset-bottom)); left: 16px; padding: 5px 10px; border-radius: 12px; background: #fff; color: #334155; font-size: 11px; pointer-events: none; }
-.weather-filter-mask { position: absolute; z-index: 4; inset: 0; display: flex; align-items: flex-end; background: #0f223044; }
-.weather-filter-panel { width: 100%; padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); border-radius: 18px 18px 0 0; background: #fff; box-sizing: border-box; }
-.weather-filter-title { color: #173550; font-size: 17px; font-weight: 650; }
-.weather-filter-scope { margin-top: 5px; color: #50657b; font-size: 12px; }
-.weather-filter-options { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 14px; }
-.weather-filter-option { margin: 0; padding: 0 11px; border-radius: 9px; background: #eef3f8; color: #334155; font-size: 13px; line-height: 34px; }
-.weather-filter-option.active { background: #dceeff; color: #164b82; }
+.weather-filter-mask { position: absolute; z-index: 4; inset: 0; display: flex; align-items: flex-end; overflow: hidden; }
+.weather-filter-backdrop { position: absolute; inset: 0; background: #0f223044; animation: filter-backdrop-in 180ms ease-out both; }
+.weather-filter-panel {
+  position: relative;
+  animation: filter-panel-in 260ms cubic-bezier(.22, .75, .25, 1) both;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 75%;
+  padding: 9px 18px calc(12px + env(safe-area-inset-bottom));
+  border-radius: 26px 26px 0 0;
+  background: #f2f7fc;
+  box-shadow: 0 -8px 32px #16344e29;
+  box-sizing: border-box;
+}
+@keyframes filter-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes filter-panel-in {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+.filter-grip { flex: none; align-self: center; width: 32px; height: 4px; margin-bottom: 14px; border-radius: 5px; background: #b8c9da; }
+.weather-filter-title { color: #173550; font-size: 21px; font-weight: 700; }
+.weather-filter-scope { flex: none; margin-top: 5px; color: #50657b; font-size: 12px; line-height: 18px; }
+.weather-filter-options { display: flex; gap: 8px; margin-top: 10px; }
+.weather-filter-option { margin: 0; padding: 0 12px; border-radius: 11px; background: #eef4fa; color: #344c64; font-size: 13px; line-height: 36px; }
+.weather-filter-scroll { flex: 1; height: 0; margin-top: 14px; }
+.filter-section { margin-bottom: 9px; padding: 12px; border-radius: 14px; background: #fff; color: #173550; }
+.filter-heading { height: 22px; font-size: 14px; font-weight: 650; }
+.filter-section .weather-filter-options .weather-filter-option { flex: 1; }
+.weather-type-scroll { margin-top: 4px; white-space: nowrap; }
+.weather-type-track { display: inline-flex; gap: 7px; }
+.weather-type { display: flex; align-items: center; gap: 5px; flex: none; }
+.weather-type image { width: 21px; height: 21px; }
+.filter-footer { flex: none; }
+.filter-footer .weather-filter-option { line-height: 42px; }
+.filter-footer .filter-apply { flex: 1; color: #fff; background: #215e93; font-weight: 600; }
+.weather-filter-option.active { background: #dbedfc; color: #164b82; box-shadow: inset 0 0 0 1px #93bedf; }
 .weather-filter-option::after { border: 0; }
 .search-action { right: 16px; bottom: calc(64px + env(safe-area-inset-bottom)); }
 .retry-action { right: 16px; bottom: calc(118px + env(safe-area-inset-bottom)); font-size: 12px; border-radius: 10px; }
@@ -539,6 +756,7 @@ onUnload(() => {
 .locate-icon { outline: 1px dashed currentColor; outline-offset: 3px; }
 .locate-icon::after { position: absolute; inset: 3px; border-radius: 50%; background: currentColor; content: ''; }
 @media (prefers-reduced-motion: reduce) {
+  .weather-filter-panel, .weather-filter-backdrop { animation: none; }
   .weather-card, .timeline-day, .timeline-hint { transition: none; }
 }
 </style>

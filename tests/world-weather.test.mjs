@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import places from '../src/data/weather-places.json' with { type: 'json' }
 import { formatPrecipitationProbability, weatherCodeText, weatherIconPath } from '../src/utils/weather-code.mjs'
 import { createWeatherLayer as createChinaWeatherLayer } from '../src/utils/weather-layer.mjs'
-import { selectNativeWeatherCities, selectWorldWeatherCities } from '../src/utils/weather-places.mjs'
+import { nearbyWeatherCandidates, selectNativeWeatherCities, selectWorldWeatherCities, spaceWeatherMatches } from '../src/utils/weather-places.mjs'
 import { forecastTimeline } from '../src/services/open-meteo.mjs'
 import { currentWeatherQuery, parseCurrentWeather } from '../src/services/current-weather.mjs'
 
@@ -47,6 +47,20 @@ test('native viewport shows Chinese district weather in place of its selected pa
   assert.notEqual(dongcheng.longitude, dongcheng.mapLongitude)
   assert.ok(detailed.every(city => city.id !== 'cn11'))
   assert.ok(detailed.some(city => city.name === '大厂回族自治县'))
+})
+
+test('weather filtering can promote a district below its usual zoom without overlapping cards', () => {
+  const viewport = region(116, 39.6, 117, 40.35)
+  const bounds = [viewport, 800, 800]
+  const regular = selectNativeWeatherCities(viewport, 6, 800, 800)
+  const excluded = regular.map(place => place.id)
+  const extras = nearbyWeatherCandidates(...bounds, excluded, 40)
+  const district = extras.find(place => place.id === 'cn110108')
+  assert.ok(district)
+  assert.ok(extras.every(place => !excluded.includes(place.id)))
+  assert.ok(extras.length <= 40)
+  const samePosition = { ...district, id: 'another-match' }
+  assert.deepEqual(spaceWeatherMatches([district, samePosition], ...bounds), [district])
 })
 
 test('native city view includes distant districts and county-level cities', () => {
