@@ -1,7 +1,7 @@
 {
   "pages": [{
     "path": "pages/index/index",
-    "style": { "navigationBarTitleText": "SkyTrip · 世界天气", "disableScroll": true }
+    "style": { "navigationBarTitleText": "SkyTrip · 世界天气", "disableScroll": true, "backgroundColor": "#f8fafc" }
   }],
   "subPackages": [{
     "root": "forecast",

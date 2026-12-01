@@ -1,3 +1,4 @@
+import { roundWeatherNumber } from './weather-precision.mjs'
 // Open-Meteo WMO weather interpretation codes: https://open-meteo.com/en/docs
 const descriptions = {
   0: '晴', 1: '晴间多云', 2: '多云', 3: '阴',
@@ -43,6 +44,6 @@ export function formatPrecipitationProbability(code, probability) {
 
 function formatProbability(probability) {
   return Number.isFinite(probability) && probability >= 0 && probability <= 100
-    ? Math.round(probability) + '%'
+    ? roundWeatherNumber(probability) + '%'
     : ''
 }

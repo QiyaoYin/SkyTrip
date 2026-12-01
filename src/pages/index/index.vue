@@ -2,7 +2,7 @@
   <view class="page">
     <map id="weather-map" class="map" :latitude="center.latitude" :longitude="center.longitude"
       :scale="center.scale" :markers="markers" :show-location="located"
-      :enable-scroll="!weatherFilterOpen" :enable-zoom="!weatherFilterOpen"
+      :enable-scroll="pageReady && !weatherFilterOpen" :enable-zoom="pageReady && !weatherFilterOpen"
       @callouttap="openWeatherDetails" @regionchange="onRegionChange" @updated="scheduleWeather">
       <cover-view slot="callout">
         <cover-view v-for="card in cards" :key="card.id" :marker-id="card.id">
@@ -34,7 +34,7 @@
         </cover-view>
       </cover-view>
     </map>
-    <view class="map-actions">
+    <view v-if="pageReady" class="map-actions">
       <button class="map-action weather-filter-action" :class="{ active: weatherFilter }"
         :aria-label="weatherFilter ? '按天气找，已筛选' : '按天气找'" @tap="openWeatherFilter">
         <view class="weather-filter-icon" />
@@ -47,8 +47,12 @@
         <view class="search-icon" />
       </button>
       <button v-if="failed || catalogueFailed" class="retry-action" @tap="retryWeather">重试天气</button>
+      <view v-if="failed && weatherError" class="weather-request-error">{{ weatherError }}</view>
     </view>
-    <view v-if="weatherFilter && !weatherLoading && !failed && cards.length === 0" class="weather-filter-empty">{{ filterSearching ? '正在查找匹配地点…' : filterSearchError || '已查询地点暂无匹配天气' }}</view>
+    <view v-if="!weatherFilterOpen && extendedForecastUnavailable" class="forecast-unavailable" role="status">
+      暂时无法获取该日期的天气数据，备用接口最多提供 10 天预报
+    </view>
+    <view v-else-if="weatherFilter && !weatherLoading && !failed && cards.length === 0" class="weather-filter-empty">{{ filterSearching ? '正在查找匹配地点…' : filterSearchError || '已查询地点暂无匹配天气' }}</view>
     <view v-if="weatherFilterOpen" class="weather-filter-mask">
       <view class="weather-filter-backdrop" @tap.stop="closeWeatherFilter" @touchmove.stop.prevent="absorbBackdropDrag" />
       <view class="weather-filter-panel">
@@ -59,7 +63,7 @@
           <view class="filter-section">
             <view class="filter-heading">日期范围</view>
             <weather-range v-model="filterDraft.dates" :max="filterDates.length - 1"
-              :labels="filterDateLabels" :ticks="['当前', '第 15 天']" @dragging="setFilterDragging" />
+              :labels="filterDateLabels" :ticks="['当前', '第 ' + forecastDayCount + ' 天']" @dragging="setFilterDragging" />
             <view class="weather-filter-options">
               <button class="weather-filter-option" :class="{ active: filterDraft.mode === 'every' }"
                 @tap="filterDraft.mode = 'every'">每天都符合</button>
@@ -83,7 +87,7 @@
             <weather-range v-model="filterDraft[control.key]" :max="control.labels.length - 1"
               :labels="control.labels" :ticks="control.ticks" @dragging="setFilterDragging" />
           </view>
-          <view class="weather-filter-scope">空气质量按当前 AQI 或每日最高 AQI 筛选，预报最多 7 天。</view>
+          <view class="weather-filter-scope">空气质量支持当前与逐日筛选，预报天数以实际可用数据为准。</view>
         </scroll-view>
         <view class="weather-filter-options filter-footer">
           <button class="weather-filter-option" @tap="resetWeatherFilter">重置</button>
@@ -91,7 +95,7 @@
         </view>
       </view>
     </view>
-    <view class="forecast-bar">
+    <view v-if="pageReady" class="forecast-bar">
       <view class="timeline-hint" :class="{ visible: timelineHint }">{{ timelineHint }}</view>
       <view class="timeline-selection" aria-hidden="true" />
       <scroll-view class="forecast-timeline" scroll-x enhanced :show-scrollbar="false" :scroll-left="timelineScroll" scroll-with-animation
@@ -106,22 +110,30 @@
       </view>
       </scroll-view>
     </view>
+    <button v-if="pageReady && weatherInterfaceTest && !weatherFilterOpen" class="weather-interface-action"
+      aria-label="切换天气接口" @tap="switchWeatherMode">天气接口 · {{ weatherModes[weatherMode] }}</button>
+    <view v-if="!pageReady" class="page-loading" role="status" aria-label="正在加载页面">
+      <view class="page-loading-spinner" aria-hidden="true" />
+    </view>
   </view>
 </template>
 
 <script setup>
+import { formatTemperature } from '../../utils/weather-precision.mjs'
 import { computed, nextTick, ref, shallowRef } from 'vue'
-import { onReady, onShow, onUnload } from '@dcloudio/uni-app'
+import { onReady, onShow, onUnload, onShareAppMessage, onShareTimeline } from '@dcloudio/uni-app'
 import { weatherCoordinates, selectNativeWeatherCities, NATIVE_WEATHER_CARD_WIDTH, loadOverseasWeatherPlaces, nearbyWeatherCandidates, spaceWeatherMatches } from '../../utils/weather-places.mjs'
 import { createWeatherLayer } from '../../utils/weather-layer.mjs'
-import { requestCurrentWeather } from '../../services/current-weather.mjs'
+import { initializeWeatherSession } from '../../services/weather-session.mjs'
+import { hasUsableWeather, requestCurrentWeather } from '../../services/current-weather.mjs'
+import { onWeatherRecovery, preservesOpenMeteoHorizon, setWeatherMode, weatherGatewayConfigured, weatherInterfaceTest } from '../../services/weather-fallback.mjs'
 import WeatherRange from '../../components/weather-range.vue'
 import { dailyAirQuality } from '../../services/daily-air-quality.mjs'
 import {
   airFilterEnabled, airTicks, defaultWeatherFilters, probabilityTicks, temperatureTicks,
-  weatherFilterCount, weatherMatchesFilter, weatherTypes, windTicks,
+  resizeWeatherFilter, weatherFilterCount, weatherMatchesFilter, weatherTypes, windTicks,
 } from '../../utils/weather-filter.mjs'
-import { forecastTimeline } from '../../services/open-meteo.mjs'
+import { DEFAULT_DISPLAY_DAYS, displayForecastDays, forecastTimeline } from '../../services/open-meteo.mjs'
 import { formatPrecipitationProbability, weatherIconPath } from '../../utils/weather-code.mjs'
 
 const center = ref({ latitude: 35.86, longitude: 104.2, scale: 5 })
@@ -131,6 +143,10 @@ const weatherFilter = shallowRef(null)
 const weatherFilterOpen = ref(false)
 const filterDragging = ref(false)
 const weatherLoading = ref(false)
+const weatherModes = { auto: '自动', 'open-meteo': 'Open-Meteo', qweather: weatherGatewayConfigured ? '和风 HTTPS' : '和风云函数' }
+const weatherMode = ref('auto')
+const pageReady = ref(false)
+let initialWeatherPending = true
 const filterRanges = [
   { key: 'temperature', title: '最低温或最高温', labels: temperatureTicks.map(value =>
     value === -Infinity ? '低于 -30°C' : value === Infinity ? '高于 40°C' : value + '°C'), ticks: ['<-30°', '5°', '>40°'] },
@@ -155,6 +171,7 @@ const locating = ref(false)
 const searching = ref(false)
 let destination
 const failed = ref(false)
+const weatherError = ref('')
 const catalogueFailed = ref(false)
 const ids = new Map()
 let map, timer, moving = false, disposed = false, revision = 0, signature = ''
@@ -172,29 +189,80 @@ let timelineTarget = null
 let scrollOffset = 0
 const launchTime = new Date()
 const timelineDate = ref(new Date(launchTime.getTime() - launchTime.getTimezoneOffset() * 60000).toISOString().slice(0, 10))
-const timeline = computed(() => forecastTimeline(timelineDate.value))
+const extendedForecastUnavailable = ref(false)
+const forecastDayCount = ref(DEFAULT_DISPLAY_DAYS)
+const timeline = computed(() => forecastTimeline(timelineDate.value, forecastDayCount.value))
 const filterDates = computed(() => timeline.value.map(day => day.date))
 const filterDateLabels = computed(() => filterDates.value.map(date => date ? date.slice(5).replace('-', '月') + '日' : '当前'))
 const filterDraft = ref(defaultWeatherFilters(filterDates.value.length))
 const activeFilterCount = computed(() => weatherFilter.value ? weatherFilterCount(weatherFilter.value, filterDates.value.length) : 0)
 
-const layer = createWeatherLayer({
-  cacheExpiry: row => row.expiresAt,
-  request: requestCurrentWeather,
-  onChange({ rows: nextRows, error, loading }) {
-    weatherLoading.value = loading
-    failed.value = Boolean(error)
-    resetFilterSearch()
-    rows = nextRows
-    const reference = rows.find(row => row.forecast?.length && row.id === destination?.id)
-      || rows.find(row => row.forecast?.length)
-    if (reference) timelineDate.value = reference.forecast[0].date
-    renderMarkers()
-    if (!loading && !error) refreshWeatherMatches()
-  },
-})
+let layer = createMapWeatherLayer()
+
+function createMapWeatherLayer() {
+  let refreshFirstRequest = true
+  return createWeatherLayer({
+    cacheExpiry: row => row.expiresAt,
+    request: cities => requestCurrentWeather(cities, { refresh: refreshFirstRequest }),
+    onChange({ rows: nextRows, error, loading }) {
+      weatherLoading.value = loading
+      failed.value = Boolean(error)
+      weatherError.value = error?.message ?? ''
+      resetFilterSearch()
+      rows = nextRows
+      const reference = rows.find(row => row.forecast?.length && row.id === destination?.id)
+        || rows.find(row => row.forecast?.length)
+      if (reference) timelineDate.value = reference.forecast[0].date
+      if (!loading && !error) updateForecastHorizon(rows)
+      renderMarkers()
+      if (!loading && !error) {
+        const usable = rows.find(hasUsableWeather)
+        if (usable) {
+          refreshFirstRequest = false
+          initialWeatherPending = false
+        } else if (rows.length) {
+          failed.value = true
+          weatherError.value = '当前区域暂无可用天气，请重试。'
+        }
+        refreshWeatherMatches()
+      }
+    },
+  })
+}
+
+function switchWeatherMode() {
+  protectMapControls()
+  const modes = Object.keys(weatherModes)
+  weatherMode.value = setWeatherMode(modes[(modes.indexOf(weatherMode.value) + 1) % modes.length])
+  revision++
+  clearTimeout(timer)
+  layer.destroy()
+  layer = createMapWeatherLayer()
+  resetFilterSearch()
+  rows = []
+  failed.value = false
+  weatherError.value = ''
+  renderMarkers()
+  scheduleWeather(true)
+}
+
+function updateForecastHorizon(places, fallbackDays = DEFAULT_DISPLAY_DAYS) {
+  const available = places.filter(place => place.forecast?.length)
+  if (!available.length) return
+  const days = available.reduce((limit, place) => Math.min(limit, displayForecastDays(place, preservesOpenMeteoHorizon())), fallbackDays)
+  const previous = forecastDayCount.value
+  if (days === previous) return
+  forecastDayCount.value = days
+  filterDraft.value = resizeWeatherFilter(filterDraft.value, previous, days)
+  if (weatherFilter.value) {
+    const resized = resizeWeatherFilter(weatherFilter.value, previous, days)
+    weatherFilter.value = weatherFilterCount(resized, days + 1) ? resized : null
+  }
+  if (selectedTime.value > days) moveTimeline(days)
+}
 
 function selectTime(index) {
+  index = Math.min(index, forecastDayCount.value)
   if (index === selectedTime.value) return
   selectedTime.value = index
   renderMarkers()
@@ -203,8 +271,8 @@ function selectTime(index) {
 
 function showTimelineHint(index) {
   clearTimeout(hintTimer)
-  const date = timeline.value[index].date
-  timelineHint.value = index > 1 ? date.slice(5, 7) + '月' + date.slice(8, 10) + '日' : ''
+  const date = timeline.value[index]?.date
+  timelineHint.value = index > 1 && date ? date.slice(5, 7) + '月' + date.slice(8, 10) + '日' : ''
   if (timelineHint.value) hintTimer = setTimeout(() => { timelineHint.value = '' }, 1200)
 }
 
@@ -347,6 +415,7 @@ async function refreshWeatherMatches() {
       await addAir(loaded)
       if (!isCurrent()) return
       extraRows.push(...loaded)
+      updateForecastHorizon(loaded, forecastDayCount.value)
       renderMarkers()
     }
   } catch {
@@ -357,12 +426,18 @@ async function refreshWeatherMatches() {
 }
 
 function renderMarkers() {
-  const date = timeline.value[selectedTime.value].date
-  const nextCards = matchingWeatherRows().map(row => {
+  const date = timeline.value[selectedTime.value]?.date
+  const matches = matchingWeatherRows()
+  const extendedDate = selectedTime.value > 10 && preservesOpenMeteoHorizon()
+  extendedForecastUnavailable.value = Boolean(extendedDate &&
+    [...rows, ...extraRows].some(row => row.forecast?.length && displayForecastDays(row) === 10) &&
+    !matches.some(row => row.forecast?.some(day => day.date === date)))
+  const nextCards = matches.flatMap(row => {
     const weather = date ? row.forecast?.find(day => day.date === date) : row
+    if (extendedDate && !weather) return []
     if (!ids.has(row.id)) ids.set(row.id, ids.size + 1)
     const nameWidth = [...row.name].reduce((total, char) => total + (char.charCodeAt(0) < 128 ? 7 : 12), 0)
-    return {
+    return [{
       id: ids.get(row.id),
       latitude: row.mapLatitude,
       longitude: row.mapLongitude,
@@ -376,7 +451,7 @@ function renderMarkers() {
       high: formatTemperature(weather?.temperature_2m_max),
       low: formatTemperature(weather?.temperature_2m_min),
       precipitation: formatPrecipitationProbability(weather?.weather_code, weather?.precipitation_probability),
-    }
+    }]
   })
   const key = JSON.stringify(nextCards)
   if (key === signature) return
@@ -418,7 +493,7 @@ function selectTimelineFromControl(index) {
 }
 
 function canOpenWeatherDetails() {
-  return !disposed && !weatherFilterOpen.value && !timelineDragging && Date.now() >= ignoreCalloutUntil
+  return !disposed && pageReady.value && !weatherFilterOpen.value && !timelineDragging && Date.now() >= ignoreCalloutUntil
 }
 
 function openWeatherDetails(event) {
@@ -446,10 +521,6 @@ function openWeatherDetails(event) {
   }, 125)
 }
 
-function formatTemperature(value) {
-  return Number.isFinite(value) ? Math.round(value) + '°' : '—'
-}
-
 function scheduleWeather(force = false) {
   if (!map || moving || disposed || searching.value) return
   clearTimeout(timer)
@@ -461,9 +532,21 @@ function scheduleWeather(force = false) {
       if (revision !== version) return
       const { windowWidth, windowHeight } = uni.getWindowInfo()
       viewport = [region, windowWidth, windowHeight]
-      layer.update(selectNativeWeatherCities(region, scale, windowWidth, windowHeight, destination), { force: force === true })
+      const places = selectNativeWeatherCities(region, scale, windowWidth, windowHeight, destination)
+      if (initialWeatherPending && !places.length) {
+        const { latitude: mapLatitude, longitude: mapLongitude } = center.value
+        places.push({
+          id: 'startup-' + mapLatitude + ',' + mapLongitude,
+          name: located.value ? '当前位置' : '地图中心',
+          mapLatitude, mapLongitude,
+          ...weatherCoordinates(mapLatitude, mapLongitude),
+        })
+      }
+      layer.update(places, { force: force === true })
     } catch {
-      if (revision === version) failed.value = true
+      if (revision !== version) return
+      failed.value = true
+      weatherError.value = '暂时无法读取地图范围，请重试。'
     }
   }, 350)
 }
@@ -537,14 +620,31 @@ function locate({ silent = false } = {}) {
     fail() {
       if (!disposed && !silent) uni.showToast({ title: '无法获取当前位置', icon: 'none' })
     },
-    complete() { locating.value = false },
+    complete() {
+      locating.value = false
+      scheduleWeather()
+    },
   })
 }
 
-onReady(() => {
+onShareAppMessage(() => ({ title: 'SkyTrip · 世界天气', path: '/pages/index/index' }))
+onShareTimeline(() => ({ title: 'SkyTrip · 世界天气' }))
+
+const stopWeatherRecovery = onWeatherRecovery(() => {
+  layer.destroy()
+  layer = createMapWeatherLayer()
+  resetFilterSearch()
+  scheduleWeather(true)
+})
+
+onReady(async () => {
   const { windowWidth } = uni.getWindowInfo()
   timelineInset.value = Math.max(0, (windowWidth - 86 - timelineStep) / 2)
+  uni.showShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] })
+  await initializeWeatherSession()
+  if (disposed) return
   map = uni.createMapContext('weather-map')
+  pageReady.value = true
   scheduleWeather()
   locate({ silent: true })
 })
@@ -574,6 +674,7 @@ onShow(() => {
 
 onUnload(() => {
   disposed = true
+  stopWeatherRecovery()
   revision++
   clearTimeout(timer)
   clearTimeout(hintTimer)
@@ -587,6 +688,22 @@ onUnload(() => {
 <style scoped>
 .page { position: relative; height: 100vh; background: #f8fafc; }
 .map-action::after, .retry-action::after, .timeline-day::after { border: 0; }
+.weather-interface-action {
+  position: absolute; z-index: 6; left: 16px; top: calc(48px + env(safe-area-inset-top));
+  margin: 0; padding: 0 11px; border-radius: 10px; background: #fff;
+  color: #234365; font-size: 11px; line-height: 30px; box-shadow: 0 2px 8px #0f172a29;
+}
+.page-loading {
+  position: absolute; z-index: 5; inset: 0; display: flex;
+  align-items: center; justify-content: center;
+  background: #f8fafc;
+}
+.page-loading-spinner {
+  width: 32px; height: 32px; border: 3px solid #dce8f2;
+  border-top-color: #376ea6; border-radius: 50%;
+  animation: page-loading-spin .85s linear infinite;
+}
+@keyframes page-loading-spin { to { transform: rotate(360deg); } }
 .map { display: block; width: 100%; height: 100%; }
 .weather-card {
   display: flex;
@@ -624,8 +741,8 @@ onUnload(() => {
 .weather-temperature, .current-temperature { font-size: 14px; font-weight: 600; white-space: nowrap; }
 .weather-temperature { display: flex; flex: 1; align-items: center; justify-content: center; }
 .current-temperature { display: block; position: absolute; left: 0; top: 50%; width: 100%; height: 20px; margin-top: -10px; line-height: 20px; text-align: center; }
-.daily-temperature { margin-left: 32px; }
-.temperature-range-icon { flex: none; margin: 0 5px; color: #bfe9ff; font-size: 11px; line-height: 14px; }
+.daily-temperature { margin-left: 29px; font-size: 10px; }
+.temperature-range-icon { flex: none; margin: 0 3px; color: #bfe9ff; font-size: 11px; line-height: 14px; }
 .forecast-low { color: #bfd0e5; }
 @keyframes weather-name-scroll {
   from { transform: translate3d(0, 0, 0); }
@@ -688,6 +805,8 @@ onUnload(() => {
 .weather-filter-option.active { background: #dbedfc; color: #164b82; box-shadow: inset 0 0 0 1px #93bedf; }
 .weather-filter-option::after { border: 0; }
 .search-action { right: 16px; bottom: calc(64px + env(safe-area-inset-bottom)); }
+.forecast-unavailable { position: absolute; bottom: calc(116px + env(safe-area-inset-bottom)); left: 16px; right: 16px; padding: 8px 10px; border-radius: 10px; color: #334155; background: #fff; text-align: center; font-size: 12px; pointer-events: none; }
+.weather-request-error { position: absolute; right: 16px; bottom: calc(155px + env(safe-area-inset-bottom)); max-width: 240px; padding: 6px 9px; border-radius: 9px; background: #fff; color: #334155; font-size: 11px; pointer-events: none; }
 .retry-action { right: 16px; bottom: calc(118px + env(safe-area-inset-bottom)); font-size: 12px; border-radius: 10px; }
 .forecast-bar {
   position: absolute;
@@ -756,6 +875,7 @@ onUnload(() => {
 .locate-icon { outline: 1px dashed currentColor; outline-offset: 3px; }
 .locate-icon::after { position: absolute; inset: 3px; border-radius: 50%; background: currentColor; content: ''; }
 @media (prefers-reduced-motion: reduce) {
+  .page-loading-spinner { animation: none; }
   .weather-filter-panel, .weather-filter-backdrop { animation: none; }
   .weather-card, .timeline-day, .timeline-hint { transition: none; }
 }

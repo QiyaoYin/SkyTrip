@@ -3,3 +3,4 @@ dist/
 unpackage/
 .DS_Store
 *.local
+server/qweather-public.pem

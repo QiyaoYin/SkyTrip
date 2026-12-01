@@ -4,7 +4,7 @@ import places from '../src/data/weather-places.json' with { type: 'json' }
 import { formatPrecipitationProbability, weatherCodeText, weatherIconPath } from '../src/utils/weather-code.mjs'
 import { createWeatherLayer as createChinaWeatherLayer } from '../src/utils/weather-layer.mjs'
 import { nearbyWeatherCandidates, selectNativeWeatherCities, selectWorldWeatherCities, spaceWeatherMatches } from '../src/utils/weather-places.mjs'
-import { forecastTimeline } from '../src/services/open-meteo.mjs'
+import { displayForecastDays, forecastTimeline } from '../src/services/open-meteo.mjs'
 import { currentWeatherQuery, parseCurrentWeather } from '../src/services/current-weather.mjs'
 
 const region = (west, south, east, north) => ({
@@ -140,7 +140,7 @@ test('the direct batch request returns current weather code and 2 m temperature'
   assert.throws(() => currentWeatherQuery(Array(21).fill(point(1))))
   assert.deepEqual(parseCurrentWeather({
     current: { time: '2026-11-16T00:00', weather_code: 0, temperature_2m: 0 },
-  }, 1), [{ time: '2026-11-16T00:00', weather_code: 0, temperature_2m: 0, precipitation_probability: null, sunrise: null, sunset: null, relative_humidity_2m: null, wind_speed_10m: null, apparent_temperature: null, forecast: [], isNight: false }])
+  }, 1), [{ provider: 'open-meteo', time: '2026-11-16T00:00', weather_code: 0, temperature_2m: 0, precipitation_probability: null, sunrise: null, sunset: null, relative_humidity_2m: null, wind_speed_10m: null, apparent_temperature: null, forecast: [], isNight: false }])
   assert.equal(parseCurrentWeather({ current: { time: '2026-11-16T00:00', weather_code: 3 } }, 1)[0].temperature_2m, null)
   assert.throws(() => parseCurrentWeather({ error: true }, 1))
   assert.throws(() => parseCurrentWeather([], 1))
@@ -302,7 +302,7 @@ test('local weather cache survives reopening and removes expired cities independ
   const reopened = open()
   await reopened.update([point(1), point(2)], { force: true })
   assert.deepEqual(batches, [[1], [2]])
-  time = 300000
+  time = 900000
   await reopened.update([])
   assert.deepEqual(stored.map(([id]) => id), [2])
   await reopened.update([point(1), point(2)])
@@ -330,4 +330,14 @@ test('daily forecast values and weekday timeline stay aligned across month bound
     sunrise: null, sunset: null, precipitation_sum: null, rain_sum: null, snowfall_sum: null,
     wind_speed_10m_max: null, wind_gusts_10m_max: null, uv_index_max: null,
   })
+})
+
+test('the timeline has current weather and ten dates for a backup forecast', () => {
+  const dayCount = displayForecastDays({ provider: 'qweather' })
+  const timeline = forecastTimeline('2026-11-27', dayCount)
+  assert.deepEqual(timeline[0], { label: '当前', date: '' })
+  assert.equal(timeline.length, 11)
+  assert.equal(timeline.at(-1).date, '2026-12-06')
+  assert.equal(displayForecastDays({ provider: 'open-meteo' }), 15)
+  assert.equal(displayForecastDays({ forecast: Array(10) }), 10)
 })

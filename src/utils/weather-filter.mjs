@@ -60,3 +60,11 @@ export function weatherMatchesFilter(forecast, dates, filter, airByDate = {}, cu
   }
   return dates.length > 0 && (filter.mode === 'any' ? dates.some(matches) : dates.every(matches))
 }
+
+export function resizeWeatherFilter(filter, oldLast, newLast) {
+  const [start, end] = filter.dates
+  return {
+    ...filter,
+    dates: [Math.min(start, newLast), start === 0 && end === oldLast ? newLast : Math.min(end, newLast)],
+  }
+}

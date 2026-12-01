@@ -12,8 +12,8 @@
         </view>
       </view>
       <view class="current-lead">
-        <view class="current-temperature">{{ temperature(weather.current.temperature_2m) }}</view>
-        <view class="condition">{{ weatherCodeText(weather.current.weather_code) }} ｜ 体感 {{ temperature(weather.current.apparent_temperature) }}</view>
+        <view class="current-temperature">{{ formatTemperature(weather.current.temperature_2m) }}</view>
+        <view class="condition">{{ weatherCodeText(weather.current.weather_code) }} ｜ 体感 {{ formatTemperature(weather.current.apparent_temperature) }}</view>
       </view>
       <view class="metrics">
         <view class="metric">
@@ -31,7 +31,7 @@
         </view>
       </view>
       <view class="updated">天气更新时间 {{ localTime(weather.current.time) }}（当地）</view>
-      <view v-if="air" class="updated">美国 AQI · 更新时间 {{ localTime(air.time) }}（当地）</view>
+      <view v-if="air" class="updated">{{ air.aqi_standard === 'cn-mee' ? '中国 AQI' : '美国 AQI' }}<text v-if="air.time"> · 更新时间 {{ localTime(air.time) }}（当地）</text></view>
       <button v-if="airError" class="inline-button" @tap="loadAir">重试空气质量</button>
       <view v-if="airError" class="updated">{{ airError }}</view>
     </view>
@@ -43,7 +43,14 @@
 
     <view v-if="weather" class="forecast-panel">
       <view v-for="day in days" :id="'forecast-' + day.date" :key="day.date" class="forecast-day" :class="weatherBackground(day.weather_code)">
-        <view class="day-row" role="button" :aria-expanded="expandedDates[day.date]" @tap="toggleDay(day.date)">
+        <view v-if="day.unavailable" class="day-row">
+          <view class="day-date">
+            <view>{{ day.weekday }}</view>
+            <view class="muted day-short-date">{{ day.shortDate }}</view>
+          </view>
+          <text class="muted">暂时无法获取该日期的天气数据</text>
+        </view>
+        <view v-else class="day-row" role="button" :aria-expanded="expandedDates[day.date]" @tap="toggleDay(day.date)">
           <view class="day-date">
             <view>{{ day.weekday }}</view>
             <view class="muted day-short-date">{{ day.shortDate }}</view>
@@ -51,12 +58,12 @@
           <view class="day-condition">
             <view>{{ weatherCodeText(day.weather_code) }}</view>
             <view v-if="day.precipitation_probability > 0 || day.precipitation_sum > 0" class="precipitation">
-              <text v-if="day.precipitation_probability > 0">{{ day.precipitation_probability }}%</text>
-              <text v-if="day.precipitation_sum > 0">{{ day.precipitation_sum }} mm</text>
+              <text v-if="day.precipitation_probability > 0">{{ roundWeatherNumber(day.precipitation_probability) }}%</text>
+              <text v-if="day.precipitation_sum > 0">{{ roundWeatherNumber(day.precipitation_sum) }} mm</text>
             </view>
           </view>
           <view class="day-range">
-            <text class="low">{{ temperature(day.temperature_2m_min) }}</text>
+            <text class="low">{{ formatTemperature(day.temperature_2m_min) }}</text>
             <view class="range-track" aria-hidden="true">
               <template v-if="day.track">
                 <view v-if="day.track.left + day.track.right >= 100" class="range-dot"
@@ -64,11 +71,11 @@
                 <view v-else class="range-fill" :style="{ clipPath: 'inset(0 ' + day.track.right + '% 0 ' + day.track.left + '% round 6px)' }" />
               </template>
             </view>
-            <text>{{ temperature(day.temperature_2m_max) }}</text>
+            <text>{{ formatTemperature(day.temperature_2m_max) }}</text>
           </view>
           <view class="day-chevron" :class="{ expanded: expandedDates[day.date] }" aria-hidden="true" />
         </view>
-        <view class="day-expansion" :class="{ open: expandedDates[day.date], positioned: positionedDate === day.date }"
+        <view v-if="!day.unavailable" class="day-expansion" :class="{ open: expandedDates[day.date], positioned: positionedDate === day.date }"
           :aria-hidden="!expandedDates[day.date]">
           <view class="day-expansion-clip">
             <view v-if="hourlyByDate[day.date]" class="expanded-day"
@@ -91,7 +98,7 @@
                   </view>
                   <view v-for="(hour, index) in hourlyByDate[day.date].hours" :key="index" class="hour-grid hour-row">
                     <text class="hour-time">{{ clockTime(hour.time) }}</text>
-                    <text class="hour-temperature">{{ hourlyMeasure(hour.temperature_2m, '°') }}</text>
+                    <text class="hour-temperature">{{ formatTemperature(hour.temperature_2m, '-') }}</text>
                     <image class="hour-icon" :aria-label="weatherCodeText(hour.weather_code)"
                       :src="weatherIconPath(hour.weather_code, false, hour.is_day === 0)" mode="aspectFit" />
                     <text>{{ hourlyMeasure(hour.precipitation_probability, '%') }}</text>
@@ -107,7 +114,6 @@
       </view>
     </view>
     <view v-if="weather" class="source">
-      <view>天气与美国 AQI 预报 · Open-Meteo / CAMS ENSEMBLE</view>
       <view v-if="context">{{ context }}</view>
       <view>坐标 {{ latitude.toFixed(5) }}, {{ longitude.toFixed(5) }}<text v-if="scenicSource"> · {{ scenicSource }}</text></view>
     </view>
@@ -115,8 +121,9 @@
 </template>
 
 <script setup>
+import { formatTemperature, roundWeatherNumber } from '../utils/weather-precision.mjs'
 import { computed, nextTick, reactive, ref, shallowRef } from 'vue'
-import { onLoad, onUnload } from '@dcloudio/uni-app'
+import { onLoad, onUnload, onShareAppMessage, onShareTimeline } from '@dcloudio/uni-app'
 import { weatherCodeText, weatherIconPath } from '../utils/weather-code.mjs'
 import {
   airQualityLevel, cachedAirQuality, cachedHourlyWeather, forecastTemperatureBounds,
@@ -150,7 +157,7 @@ const rainStreaks = computed(() => {
 })
 
 const air = shallowRef(null)
-const aqi = computed(() => airQualityLevel(air.value?.us_aqi))
+const aqi = computed(() => airQualityLevel(air.value?.aqi ?? air.value?.us_aqi))
 const weatherError = ref('')
 const airError = ref('')
 const expandedDates = reactive({})
@@ -179,7 +186,22 @@ const days = computed(() => {
   })
 })
 
+function forecastShare() {
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || !canRequest.value) {
+    return { title: 'SkyTrip · 世界天气', query: '' }
+  }
+  const query = 'name=' + encodeURIComponent(name.value) + '&latitude=' + latitude + '&longitude=' + longitude
+  return { title: name.value + ' · SkyTrip 天气', query }
+}
+
+onShareAppMessage(() => {
+  const { title, query } = forecastShare()
+  return { title, path: query ? '/forecast/index?' + query : '/pages/index/index' }
+})
+onShareTimeline(forecastShare)
+
 onLoad(options => {
+  uni.showShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] })
   const label = options?.name
   if (label) {
     try { name.value = decodeURIComponent(label) } catch { name.value = label }
@@ -215,10 +237,13 @@ async function loadWeather() {
     weather.value = result
     const date = initialDate
     initialDate = ''
-    if (date && result.days.some(day => day.date === date)) {
+    const highlightedDay = date && result.days.find(day => day.date === date)
+    if (highlightedDay) {
       positionedDate.value = date
-      expandedDates[date] = true
-      loadHourly(date)
+      if (!highlightedDay.unavailable) {
+        expandedDates[date] = true
+        loadHourly(date)
+      }
       await nextTick()
       if (unloaded) return
       const query = uni.createSelectorQuery()
@@ -273,15 +298,11 @@ async function loadHourly(date) {
 }
 
 function measure(value, unit) {
-  return Number.isFinite(value) ? value + unit : '—'
+  return Number.isFinite(value) ? roundWeatherNumber(value) + unit : '—'
 }
 
 function hourlyMeasure(value, unit = '') {
-  return Number.isFinite(value) && value !== 0 ? value + unit : '-'
-}
-
-function temperature(value) {
-  return Number.isFinite(value) ? Math.round(value) + '°' : '—'
+  return Number.isFinite(value) && value !== 0 ? roundWeatherNumber(value) + unit : '-'
 }
 
 function clockTime(time) {

@@ -1,3 +1,8 @@
+import { roundWeatherNumber } from '../utils/weather-precision.mjs'
+import { forecastWithUnavailableDays } from '../services/open-meteo.mjs'
+import { WEATHER_CACHE_TTL } from '../utils/weather-cache.mjs'
+
+import { preservesOpenMeteoHorizon, weatherFallback, weatherFallbackConfigured, weatherCacheKey, weatherSessionReady, withWeatherFallback } from '../services/weather-fallback.mjs'
 import { CURRENT_WEATHER_URL, requestCurrentWeather } from '../services/current-weather.mjs'
 
 export const AIR_QUALITY_URL = 'https://air-quality-api.open-meteo.com/v1/air-quality'
@@ -5,7 +10,7 @@ export const AIR_QUALITY_URL = 'https://air-quality-api.open-meteo.com/v1/air-qu
 function request(url, data) {
   return new Promise((resolve, reject) => {
     uni.request({
-      url, data, timeout: 15000,
+      url, data, timeout: weatherFallbackConfigured ? 5000 : 15000,
       success({ statusCode, data: result }) {
         if (statusCode === 200 && result && !result.error) resolve(result)
         else reject(new Error('天气服务请求失败，请重试'))
@@ -22,13 +27,19 @@ function request(url, data) {
 export async function requestWeatherDetails(latitude, longitude) {
   const [current] = await requestCurrentWeather([{ latitude, longitude }])
   if (!current.forecast.length) throw new Error('天气服务返回的数据不完整')
-  return { current, days: current.forecast.slice(0, 15) }
+  return { current, days: forecastWithUnavailableDays(current, preservesOpenMeteoHorizon()) }
 }
 
 export async function requestAirQuality(latitude, longitude) {
-  const { current } = await request(AIR_QUALITY_URL, { latitude, longitude, timezone: 'auto', current: 'us_aqi' })
-  if (!Number.isFinite(current?.us_aqi)) throw new Error('该地点暂无空气质量数据')
-  return current
+  return withWeatherFallback(async () => {
+    const { current } = await request(AIR_QUALITY_URL, { latitude, longitude, timezone: 'auto', current: 'us_aqi' })
+    if (!Number.isFinite(current?.us_aqi)) throw new Error('该地点暂无空气质量数据')
+    return current
+  }, async () => {
+    const [air] = await weatherFallback('air', [{ latitude, longitude }])
+    if (!Number.isFinite(air?.aqi)) throw new Error('该地点暂无空气质量数据')
+    return air
+  })
 }
 
 const aqiBands = [
@@ -42,8 +53,8 @@ const aqiBands = [
 
 export function airQualityLevel(value) {
   if (!Number.isFinite(value) || value < 0) return null
-  const score = Math.round(value)
-  const [, label, color] = aqiBands.find(([max]) => score <= max)
+  const score = roundWeatherNumber(value)
+  const [, label, color] = aqiBands.find(([max]) => Math.round(score) <= max)
   return { score, label, color }
 }
 
@@ -68,10 +79,10 @@ export function temperatureTrack(low, high, bounds) {
 }
 
 const DETAIL_CACHE_KEY = 'skytrip:weather-details:v1'
-const DETAIL_CACHE_TTL = 5 * 60 * 1000
 
-export function cachedAirQuality(latitude, longitude, load = requestAirQuality, storage = uni, now = Date.now) {
-  return cachedDetail('air:' + latitude + ',' + longitude, () => load(latitude, longitude), storage, now)
+export async function cachedAirQuality(latitude, longitude, load = requestAirQuality, storage = uni, now = Date.now) {
+  await weatherSessionReady()
+  return cachedDetail(weatherCacheKey('air:' + latitude + ',' + longitude), () => load(latitude, longitude), storage, now)
 }
 
 const hourlyFields = [
@@ -79,15 +90,16 @@ const hourlyFields = [
   'precipitation_probability', 'precipitation', 'wind_speed_10m',
 ]
 
-export function cachedHourlyWeather(latitude, longitude, date) {
-  const key = 'hourly:' + latitude + ',' + longitude + ':' + date
-  return cachedDetail(key, async () => {
+export async function cachedHourlyWeather(latitude, longitude, date) {
+  await weatherSessionReady()
+  const key = weatherCacheKey('hourly:' + latitude + ',' + longitude + ':' + date)
+  return cachedDetail(key, () => withWeatherFallback(async () => {
     const { hourly } = await request(CURRENT_WEATHER_URL, {
       latitude, longitude, timezone: 'auto', start_date: date, end_date: date,
       hourly: hourlyFields.join(','),
     })
     if (!Array.isArray(hourly?.time)) throw new Error('小时预报数据不完整')
-    return hourly.time.flatMap((time, index) => {
+    const hours = hourly.time.flatMap((time, index) => {
       if (typeof time !== 'string' || !time.startsWith(date + 'T')) return []
       return [{
         time,
@@ -96,7 +108,15 @@ export function cachedHourlyWeather(latitude, longitude, date) {
         ])),
       }]
     })
-  }, uni, Date.now)
+    if (!hours.some(hour => Number.isFinite(hour.weather_code) || Number.isFinite(hour.temperature_2m))) {
+      throw new Error('该日暂无小时预报')
+    }
+    return hours
+  }, async () => {
+    const [hours] = await weatherFallback('hourly', [{ latitude, longitude }], date)
+    if (!hours?.length) throw new Error('该日暂无小时预报')
+    return hours
+  }), uni, Date.now)
 }
 
 async function cachedDetail(key, load, storage, now) {
@@ -110,8 +130,8 @@ async function cachedDetail(key, load, storage, now) {
   try {
     const time = now()
     const entries = Object.entries(read()).filter(([id, value]) =>
-      (id.startsWith('air:') || id.startsWith('hourly:')) && id !== key && value?.expiresAt > time)
-    entries.push([key, { data, expiresAt: time + DETAIL_CACHE_TTL }])
+      id !== key && value?.expiresAt > time)
+    entries.push([key, { data, expiresAt: time + WEATHER_CACHE_TTL }])
     storage.setStorageSync(DETAIL_CACHE_KEY, Object.fromEntries(entries.slice(-50)))
   } catch { /* Weather still works when local storage is unavailable. */ }
   return data

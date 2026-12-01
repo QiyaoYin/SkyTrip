@@ -1,5 +1,7 @@
+import { WEATHER_CACHE_TTL } from './weather-cache.mjs'
+
 // 一次只执行一个批次；拖动时取消旧视野展示，队列只保留最新视野。
-export function createWeatherLayer({ request, onChange, now = Date.now, ttl = 300000, storage, cacheExpiry }) {
+export function createWeatherLayer({ request, onChange, now = Date.now, ttl = WEATHER_CACHE_TTL, storage, cacheExpiry }) {
   const cache = new Map()
   let revision = 0
   let lastKey = null

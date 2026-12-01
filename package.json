@@ -9,7 +9,8 @@
     "test:weather:live": "node scripts/smoke-weather.mjs",
     "test:map-weather:live": "node scripts/smoke-map-weather.mjs",
     "dev:mp-weixin": "uni -p mp-weixin",
-    "build:mp-weixin": "uni build -p mp-weixin"
+    "build:mp-weixin": "uni build -p mp-weixin",
+    "build:cloud-weather": "node scripts/build-weather-cloud.mjs"
   },
   "dependencies": {
     "@dcloudio/uni-app": "3.0.0-alpha-5030620261112001",

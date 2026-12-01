@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { defaultWeatherFilters, temperatureTicks, weatherFilterCount, weatherMatchesFilter } from '../src/utils/weather-filter.mjs'
+import { defaultWeatherFilters, resizeWeatherFilter, temperatureTicks, weatherFilterCount, weatherMatchesFilter } from '../src/utils/weather-filter.mjs'
 
 const dates = ['2026-12-01', '2026-12-02']
 const forecast = [
@@ -55,4 +55,14 @@ test('the filter badge counts changed settings and groups selected weather types
   filter.types = [0, 1]
   filter.wind = [1, 5]
   assert.equal(weatherFilterCount(filter, 3), 4)
+})
+
+test('shorter timelines clamp custom dates and keep the default range full', () => {
+  const filter = defaultWeatherFilters(16)
+  assert.deepEqual(resizeWeatherFilter(filter, 15, 10).dates, [0, 10])
+  filter.dates = [8, 14]
+  assert.deepEqual(resizeWeatherFilter(filter, 15, 10).dates, [8, 10])
+  filter.dates = [11, 15]
+  assert.deepEqual(resizeWeatherFilter(filter, 15, 10).dates, [10, 10])
+  assert.deepEqual(resizeWeatherFilter(defaultWeatherFilters(11), 10, 15).dates, [0, 15])
 })

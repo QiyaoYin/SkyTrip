@@ -1,4 +1,6 @@
+import { roundWeatherData } from '../src/utils/weather-precision.mjs'
 import { createServer } from 'node:http'
+import { fetchQWeather } from './qweather.mjs'
 import { fetchForecast, parseCoordinates, WeatherError } from './weather.mjs'
 
 function json(response, status, body, headers = {}) {
@@ -10,11 +12,11 @@ function json(response, status, body, headers = {}) {
   response.end(JSON.stringify(body))
 }
 
-export function createWeatherServer({ forecast = fetchForecast } = {}) {
+export function createWeatherServer({ forecast = fetchForecast, fallback = fetchQWeather } = {}) {
   return createServer(async (request, response) => {
     try {
       const url = new URL(request.url, 'http://localhost')
-      if (!['/api/weather/forecast', '/health'].includes(url.pathname)) {
+      if (!['/api/weather/forecast', '/api/weather/fallback', '/health'].includes(url.pathname)) {
         json(response, 404, { error: { code: 'NOT_FOUND', message: '接口不存在' } })
         return
       }
@@ -26,9 +28,13 @@ export function createWeatherServer({ forecast = fetchForecast } = {}) {
         json(response, 200, { status: 'ok' })
         return
       }
+      if (url.pathname === '/api/weather/fallback') {
+        json(response, 200, roundWeatherData(await fallback(url.searchParams)))
+        return
+      }
       const coordinates = parseCoordinates(url.searchParams)
       const data = await forecast(coordinates)
-      json(response, 200, data)
+      json(response, 200, roundWeatherData(data))
     } catch (error) {
       if (error instanceof WeatherError) {
         json(response, error.status, { error: { code: error.code, message: error.message } })

@@ -1,4 +1,13 @@
 export const MAP_FORECAST_DAYS = 16
+export const DEFAULT_DISPLAY_DAYS = MAP_FORECAST_DAYS - 1
+const QWEATHER_DISPLAY_DAYS = 10
+
+export function displayForecastDays(weather, preserveExtended = false) {
+  if (preserveExtended) return DEFAULT_DISPLAY_DAYS
+  // Existing cached backup responses predate the provider marker.
+  return weather.provider === 'qweather' || (!weather.provider && weather.forecast?.length === QWEATHER_DISPLAY_DAYS)
+    ? QWEATHER_DISPLAY_DAYS : DEFAULT_DISPLAY_DAYS
+}
 export const CURRENT_WEATHER_URL = 'https://api.open-meteo.com/v1/forecast'
 
 const dailyDetailFields = [
@@ -35,6 +44,7 @@ export function parseCurrentWeather(data, length) {
     const hasSolarTimes = typeof sunrise === 'string' && typeof sunset === 'string' &&
       sunrise.startsWith(date + 'T') && sunset.startsWith(date + 'T') && sunrise < sunset
     return {
+      provider: 'open-meteo',
       weather_code: current.weather_code,
       precipitation_probability: current.precipitation_probability ?? null,
       time: current.time,
@@ -61,10 +71,18 @@ export function parseCurrentWeather(data, length) {
 
 const weekdays = ['日', '一', '二', '三', '四', '五', '六']
 
-export function forecastTimeline(startDate) {
+export function forecastTimeline(startDate, days = DEFAULT_DISPLAY_DAYS) {
   const firstDay = Date.parse(startDate + 'T00:00:00Z')
-  return [{ label: '当前', date: '' }, ...Array.from({ length: MAP_FORECAST_DAYS - 1 }, (_, index) => {
+  return [{ label: '当前', date: '' }, ...Array.from({ length: days }, (_, index) => {
     const day = new Date(firstDay + index * 86400000)
     return { label: index === 0 ? '今天' : weekdays[day.getUTCDay()], date: day.toISOString().slice(0, 10) }
   })]
+}
+
+
+export function forecastWithUnavailableDays(weather, preserveExtended) {
+  const days = weather.forecast.slice(0, displayForecastDays(weather))
+  if (!preserveExtended || displayForecastDays(weather) !== QWEATHER_DISPLAY_DAYS || !days.length) return days
+  return [...days, ...forecastTimeline(days[0].date).slice(QWEATHER_DISPLAY_DAYS + 1)
+    .map(({ date }) => ({ date, unavailable: true }))]
 }

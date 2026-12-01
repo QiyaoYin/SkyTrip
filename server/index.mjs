@@ -1,4 +1,11 @@
+import { fileURLToPath } from 'node:url'
 import { createWeatherServer } from './app.mjs'
+
+try {
+  process.loadEnvFile(fileURLToPath(new URL('./qweather.local', import.meta.url)))
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error
+}
 
 const port = Number(process.env.PORT || 3000)
 const host = process.env.HOST || '127.0.0.1'
